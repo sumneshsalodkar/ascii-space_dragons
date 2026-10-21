@@ -1,25 +1,31 @@
 /**
  * Draws the World as a grid of ASCII cells:
- *   1. a pure black cell grid
- *   2. a wake field that diffuses where things swim, lighting the dots cyan
- *   3. fish as minimal ASCII dashes, one per cell, glinting on hard turns
- *   4. sharks rasterised cell-by-cell with supersampled edges: grey blocks
+ *   1. a black cell grid with drifting interplanetary dust
+ *   2. a wake field that diffuses where things fly, lighting the dust blue
+ *   3. parallax star layers, one glyph per cell, tinted by star colour
+ *   4. fish as minimal ASCII dashes, one per cell, glinting on hard turns
+ *   5. sharks rasterised cell-by-cell with supersampled edges: grey blocks
  *      shaded by the light, dense glyphs, and shimmering accent colours
  */
 import { clamp, hash3, smoothstep } from "./math";
+import { DUST_RGB, STAR_RGB, Space } from "./space";
 import { SHARK_NODES, type Shark, type SharkKind, type World } from "./world";
 
 const ALPHA_LEVELS = 6;
 const FISH_ALPHAS = [0.28, 0.42, 0.58, 0.74, 0.9];
 
-// Dot colour classes: blue, green, red, pale; the last entry is the cyan wake.
+// Dot colour classes: blue, green, red, pale; the last entry is the wake,
+// a cool blue glow in the dust where something has just flown through.
 const DOT_RGB: [number, number, number][] = [
   [48, 52, 235],
   [52, 205, 60],
   [228, 50, 44],
   [190, 212, 255],
-  [110, 230, 255],
+  [130, 170, 255],
 ];
+
+/** Alpha steps for stars and dust, so each (colour, step) is one cached fillStyle. */
+const SPACE_LEVELS = 10;
 const DOT_BASE_ALPHA = [1, 1, 1, 1, 1];
 const WAKE = DOT_RGB.length - 1;
 
@@ -250,7 +256,8 @@ function inTriangle(
 /** Visible dark-grey cell grid, snapped to device pixels. Shared with the sidebar backdrop. */
 export function paintGrid(g: CanvasRenderingContext2D, W: number, H: number, cw: number, ch: number, dpr: number) {
   g.setTransform(1, 0, 0, 1, 0, 0);
-  g.strokeStyle = "rgba(255,255,255,0.055)";
+  // Fainter than the ocean's grid: in space it should read as texture, not graph paper.
+  g.strokeStyle = "rgba(255,255,255,0.032)";
   g.lineWidth = 1;
   g.beginPath();
   for (let c = 0; c <= Math.ceil(W / cw); c++) {
@@ -316,6 +323,15 @@ export class AsciiRenderer {
   /** Fish cells bucketed by brightness, so each bucket is one fillStyle. */
   private fishBuckets: number[][] = FISH_ALPHAS.map(() => []);
   private fishStyles = FISH_ALPHAS.map((a) => `rgba(230,238,255,${a})`);
+
+  private space = new Space();
+  private starStyles = STAR_RGB.map(([r, g, b]) =>
+    Array.from({ length: SPACE_LEVELS }, (_, l) => `rgba(${r},${g},${b},${((l + 1) / SPACE_LEVELS).toFixed(2)})`),
+  );
+  private dustStyles = Array.from(
+    { length: SPACE_LEVELS },
+    (_, l) => `rgba(${DUST_RGB[0]},${DUST_RGB[1]},${DUST_RGB[2]},${((l + 1) / SPACE_LEVELS).toFixed(2)})`,
+  );
 
   constructor(private canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext("2d", { alpha: false });
@@ -383,6 +399,7 @@ export class AsciiRenderer {
       this.dotPhase[i] = hash3(col, row, 23) * Math.PI * 2;
       this.dotFreq[i] = 0.3 + hash3(col, row, 37) * 1.1;
     }
+    this.space.resize(width, height, this.cw, this.ch);
     this.paintBackground();
   }
 
@@ -405,18 +422,21 @@ export class AsciiRenderer {
     this.rasterizeSharks(world.sharks, t);
     this.depositWake(world);
     this.diffuse(dt);
+    this.space.step(dt);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.bg, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     this.markFish(world);
+    this.drawDust(t);
     this.drawDots(t);
 
     ctx.font = `600 ${Math.round(ch * 0.74)}px ${this.fontFamily}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
+    this.drawStars(t);
     this.drawHeat();
     this.drawFish();
     this.drawSharks(t);
@@ -844,6 +864,54 @@ export class AsciiRenderer {
       ctx.fillStyle = this.fishStyles[b];
       for (const i of bucket) {
         ctx.fillText("-", (i % cols) * cw + cw / 2, ((i / cols) | 0) * ch + ch / 2 + 1);
+      }
+    }
+  }
+
+  /** Whether a cell is free for background glyphs (no shark or fish in it). */
+  private isOpen(i: number) {
+    return i >= 0 && !this.sharkFlag[i] && this.fishStamp[i] !== this.frameId;
+  }
+
+  /** Dim motes of interplanetary dust, drawn as small squares like the ocean dots. */
+  private drawDust(t: number) {
+    const { ctx, cw } = this;
+    const size = Math.max(1, Math.round(cw * 0.14));
+    for (const m of this.space.dust) {
+      const y = m.y + Math.sin(t * 0.3 + m.phase) * 3;
+      if (!this.isOpen(this.cellIndex(m.x, y))) continue;
+      ctx.fillStyle = this.dustStyles[clamp(Math.floor(m.alpha * SPACE_LEVELS), 0, SPACE_LEVELS - 1)];
+      ctx.fillRect(Math.round(m.x), Math.round(y), size, size);
+    }
+  }
+
+  /**
+   * Stars snap to cell centres, one glyph per cell, and shimmer slightly.
+   * The brightest carry a dim cross of dots in the neighbouring cells.
+   */
+  private drawStars(t: number) {
+    const { ctx, cw, ch, cols, rows } = this;
+    for (const s of this.space.stars) {
+      const col = Math.floor(s.x / cw);
+      const row = Math.floor(s.y / ch);
+      if (col < 0 || row < 0 || col >= cols || row >= rows) continue;
+      const i = row * cols + col;
+      if (!this.isOpen(i)) continue;
+      const shimmer = 0.88 + 0.12 * Math.sin(t * s.freq + s.phase);
+      const a = s.mag * shimmer;
+      const styles = this.starStyles[s.color];
+      ctx.fillStyle = styles[clamp(Math.floor(a * SPACE_LEVELS), 0, SPACE_LEVELS - 1)];
+      const x = col * cw + cw / 2;
+      const y = row * ch + ch / 2 + 1;
+      ctx.fillText(Space.glyph(s.mag), x, y);
+      if (s.mag > 0.9) {
+        ctx.fillStyle = styles[clamp(Math.floor(a * 0.3 * SPACE_LEVELS), 0, SPACE_LEVELS - 1)];
+        for (const [dc, dr] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          const c = col + dc;
+          const r = row + dr;
+          if (c < 0 || r < 0 || c >= cols || r >= rows || !this.isOpen(r * cols + c)) continue;
+          ctx.fillText("·", x + dc * cw, y + dr * ch);
+        }
       }
     }
   }
