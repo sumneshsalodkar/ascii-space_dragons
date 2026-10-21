@@ -1,0 +1,330 @@
+/**
+ * The solar system: planets on real Keplerian orbits (J2000 elements, so the
+ * scene opens on today's actual configuration), the Moon, the asteroid belt,
+ * and a camera that drifts from one region to the next.
+ *
+ * Positions keep their true angles, but distance from the Sun is drawn on a
+ * log scale and sizes on a square-root scale; at true scale every planet
+ * would be smaller than one cell. The camera looks down at the ecliptic from
+ * VIEW_ELEVATION above it, so orbits read as flattened ellipses and planets
+ * on the far side of the Sun show full phases, near-side ones crescents.
+ */
+import { TAU, angleDiff, clamp, rand, smoothstep } from "./math";
+
+export type PlanetName = "mercury" | "venus" | "earth" | "mars" | "jupiter" | "saturn" | "uranus" | "neptune";
+export type BodyName = PlanetName | "moon";
+export type Stop = PlanetName | "belt";
+
+/** Semi-major axis (AU), eccentricity, longitude of perihelion and mean longitude at J2000 (deg), period (days). */
+interface Orbit {
+  a: number;
+  e: number;
+  peri: number;
+  L0: number;
+  period: number;
+}
+
+const ORBITS: Record<PlanetName, Orbit> = {
+  mercury: { a: 0.387098, e: 0.20563, peri: 77.456, L0: 252.251, period: 87.969 },
+  venus: { a: 0.723332, e: 0.006772, peri: 131.533, L0: 181.98, period: 224.701 },
+  earth: { a: 1, e: 0.016709, peri: 102.947, L0: 100.464, period: 365.256 },
+  mars: { a: 1.523679, e: 0.093405, peri: 336.041, L0: 355.453, period: 686.98 },
+  jupiter: { a: 5.2026, e: 0.048498, peri: 14.753, L0: 34.404, period: 4332.59 },
+  saturn: { a: 9.5549, e: 0.055546, peri: 92.432, L0: 49.944, period: 10759.22 },
+  uranus: { a: 19.2184, e: 0.046381, peri: 170.964, L0: 313.232, period: 30688.5 },
+  neptune: { a: 30.1104, e: 0.009456, peri: 44.971, L0: 304.88, period: 60182 },
+};
+
+/**
+ * Mean radius (km), axial tilt from the orbit (deg), the ecliptic longitude the
+ * north pole leans toward (deg, approximate), sidereal day (days; negative is retrograde).
+ */
+const PHYSICAL: Record<BodyName, { radius: number; obliquity: number; poleLon: number; day: number }> = {
+  mercury: { radius: 2440, obliquity: 0.03, poleLon: 0, day: 58.65 },
+  venus: { radius: 6052, obliquity: 177.4, poleLon: 32, day: -243.0 },
+  earth: { radius: 6371, obliquity: 23.44, poleLon: 90, day: 0.9973 },
+  moon: { radius: 1737, obliquity: 6.7, poleLon: 90, day: 27.32 },
+  mars: { radius: 3390, obliquity: 25.19, poleLon: 353, day: 1.026 },
+  jupiter: { radius: 69911, obliquity: 3.13, poleLon: 248, day: 0.4135 },
+  saturn: { radius: 58232, obliquity: 26.73, poleLon: 79.5, day: 0.444 },
+  uranus: { radius: 25362, obliquity: 97.77, poleLon: 257, day: -0.718 },
+  neptune: { radius: 24622, obliquity: 28.32, poleLon: 319, day: 0.671 },
+};
+
+const BELT_INNER = 2.15;
+const BELT_OUTER = 3.3;
+const BELT_COUNT = 2400;
+
+/** Simulated days per real second. A year takes about 24 minutes. */
+const DAYS_PER_SECOND = 0.25;
+/**
+ * Spin is slowed this many times past the orbital clock: at the true rate
+ * Jupiter would turn every two seconds and read as flicker.
+ */
+const SPIN_SLOWDOWN = 30;
+
+const VIEW_ELEVATION = (28 * Math.PI) / 180;
+export const SIN_E = Math.sin(VIEW_ELEVATION);
+export const COS_E = Math.cos(VIEW_ELEVATION);
+
+/** Log-scale anchor: distances well under this compress least. */
+const LOG_ANCHOR_AU = 0.4;
+/** Planet radius in cell rows for an Earth-sized body. */
+const EARTH_ROWS = 3.2;
+/** The Moon's drawn distance, in Earth radii (the true figure is about 60). */
+const MOON_DISTANCE = 3.8;
+
+/** Itinerary, Sun outward; the camera walks it there and back. */
+const STOPS: Stop[] = ["earth", "mars", "belt", "jupiter", "saturn", "uranus", "neptune"];
+const DWELL: [number, number] = [300, 600];
+const TRAVEL = 45;
+
+const J2000 = Date.UTC(2000, 0, 1, 12);
+const DEG = Math.PI / 180;
+
+export interface Body {
+  name: BodyName;
+  /** Screen centre and radius in px. */
+  x: number;
+  y: number;
+  r: number;
+  /** Larger is farther from the viewer; bodies draw far to near. */
+  depth: number;
+  /** Unit vector from the body toward the Sun, in the camera frame (x right, y away, z up). */
+  light: [number, number, number];
+  /** Unit spin axis in the camera frame. */
+  pole: [number, number, number];
+  /** A fixed inertial direction (the vernal equinox) in the camera frame, to anchor longitude. */
+  ref: [number, number, number];
+  spin: number;
+  visible: boolean;
+}
+
+export interface Asteroid {
+  a: number;
+  angle: number;
+  /** Rad/day. */
+  rate: number;
+  lift: number;
+  size: number;
+}
+
+export interface SolarOptions {
+  /** Start the camera here. */
+  focus?: Stop;
+  /** Multiplies the clock. */
+  speed?: number;
+  /** Stay on the first stop. */
+  hold?: boolean;
+}
+
+/** Solve Kepler's equation and return heliocentric (x, y) in AU. */
+function heliocentric(o: Orbit, days: number) {
+  const M = (o.L0 - o.peri) * DEG + (TAU * days) / o.period;
+  let E = M;
+  for (let k = 0; k < 6; k++) E -= (E - o.e * Math.sin(E) - M) / (1 - o.e * Math.cos(E));
+  const nu = 2 * Math.atan2(Math.sqrt(1 + o.e) * Math.sin(E / 2), Math.sqrt(1 - o.e) * Math.cos(E / 2));
+  const r = o.a * (1 - o.e * Math.cos(E));
+  const theta = nu + o.peri * DEG;
+  return { r, theta };
+}
+
+export class SolarSystem {
+  bodies: Body[];
+  belt: Asteroid[] = [];
+  /** Sun position on screen (usually off the left edge). */
+  sunX = 0;
+  sunY = 0;
+  /** Log-scale factor in px, from the viewport. */
+  scale = 1;
+
+  private days: number;
+  private speed: number;
+  private hold: boolean;
+  private width = 0;
+  private height = 0;
+  private rowHeight = 18;
+
+  // Camera: the point at screen centre is at radius camR (px, log scale), angle camAngle.
+  private camR = 0;
+  private camAngle = 0;
+  private stop: number;
+  private direction = 1;
+  private dwellLeft: number;
+  private travel = 0;
+  private fromR = 0;
+  private fromAngle = 0;
+
+  constructor(options: SolarOptions = {}) {
+    this.days = (Date.now() - J2000) / 86400000;
+    this.speed = options.speed ?? 1;
+    this.hold = options.hold ?? false;
+    this.stop = Math.max(0, STOPS.indexOf(options.focus ?? "earth"));
+    this.dwellLeft = rand(DWELL[0], DWELL[1]);
+    this.bodies = (Object.keys(PHYSICAL) as BodyName[]).map((name) => ({
+      name,
+      x: 0,
+      y: 0,
+      r: 0,
+      depth: 0,
+      light: [1, 0, 0],
+      pole: [0, 0, 1],
+      ref: [1, 0, 0],
+      spin: 0,
+      visible: false,
+    }));
+    for (let i = 0; i < BELT_COUNT; i++) {
+      // Denser toward the middle of the belt.
+      const a = BELT_INNER + (BELT_OUTER - BELT_INNER) * (0.5 + 0.5 * (Math.random() + Math.random() - 1));
+      this.belt.push({
+        a,
+        angle: Math.random() * TAU,
+        rate: TAU / (365.256 * Math.pow(a, 1.5)),
+        lift: (Math.random() + Math.random() - 1) * 0.5,
+        size: Math.pow(Math.random(), 4),
+      });
+    }
+  }
+
+  resize(width: number, height: number, rowHeight: number) {
+    this.width = width;
+    this.height = height;
+    this.rowHeight = rowHeight;
+    this.scale = 0.62 * Math.max(width, height);
+    const target = this.stopPose(this.stop);
+    if (this.camR === 0) {
+      this.camR = target.r;
+      this.camAngle = target.angle;
+    }
+    this.place();
+  }
+
+  /** Radius on screen for a heliocentric distance in AU. */
+  logRadius(au: number) {
+    return this.scale * Math.log(1 + au / LOG_ANCHOR_AU);
+  }
+
+  step(dt: number) {
+    if (this.width === 0) return;
+    this.days += dt * DAYS_PER_SECOND * this.speed;
+    for (const a of this.belt) a.angle += a.rate * dt * DAYS_PER_SECOND * this.speed;
+    this.moveCamera(dt);
+    this.place();
+  }
+
+  private stopPose(i: number) {
+    const s = STOPS[i];
+    if (s === "belt") {
+      // Ride along with the belt's middle at its own orbital rate.
+      const mid = (BELT_INNER + BELT_OUTER) / 2;
+      return { r: this.logRadius(mid), angle: (TAU * this.days) / (365.256 * Math.pow(mid, 1.5)) + 1.3 };
+    }
+    const h = heliocentric(ORBITS[s], this.days);
+    return { r: this.logRadius(h.r), angle: h.theta };
+  }
+
+  private moveCamera(dt: number) {
+    if (this.travel > 0) {
+      this.travel = Math.max(0, this.travel - dt);
+      const k = smoothstep(0, 1, 1 - this.travel / TRAVEL);
+      const to = this.stopPose(this.stop);
+      this.camR = this.fromR + (to.r - this.fromR) * k;
+      this.camAngle = this.fromAngle + angleDiff(this.fromAngle, to.angle) * k;
+      return;
+    }
+    const pose = this.stopPose(this.stop);
+    this.camR = pose.r;
+    this.camAngle = pose.angle;
+    if (this.hold) return;
+    this.dwellLeft -= dt;
+    if (this.dwellLeft > 0) return;
+    // Walk outward to Neptune, then back in to Earth, one stop at a time.
+    if (this.stop + this.direction < 0 || this.stop + this.direction >= STOPS.length) this.direction *= -1;
+    this.fromR = this.camR;
+    this.fromAngle = this.camAngle;
+    this.stop += this.direction;
+    this.travel = TRAVEL;
+    this.dwellLeft = rand(DWELL[0], DWELL[1]);
+  }
+
+  /** Camera-frame point (px) to screen: x right, y away from the viewer, z up. */
+  private project(x: number, y: number, z: number) {
+    return {
+      sx: this.width / 2 + x - this.camR,
+      sy: this.height / 2 - y * SIN_E - z * COS_E,
+      depth: y * COS_E - z * SIN_E,
+    };
+  }
+
+  /** Screen position of a belt asteroid. */
+  asteroidScreen(a: Asteroid) {
+    const r = this.logRadius(a.a);
+    const ang = a.angle - this.camAngle;
+    return this.project(r * Math.cos(ang), r * Math.sin(ang), a.lift * this.rowHeight);
+  }
+
+  private place() {
+    const { width: W, height: H } = this;
+    const sun = this.project(0, 0, 0);
+    this.sunX = sun.sx;
+    this.sunY = sun.sy;
+    let earth: Body | undefined;
+    let earthPos = { x: 0, y: 0 };
+
+    for (const b of this.bodies) {
+      if (b.name === "moon") continue;
+      const h = heliocentric(ORBITS[b.name], this.days);
+      const r = this.logRadius(h.r);
+      const ang = h.theta - this.camAngle;
+      const cx = r * Math.cos(ang);
+      const cy = r * Math.sin(ang);
+      this.setBody(b, cx, cy, 0, ang);
+      if (b.name === "earth") {
+        earth = b;
+        earthPos = { x: cx, y: cy };
+      }
+    }
+
+    const moon = this.bodies.find((b) => b.name === "moon")!;
+    if (earth) {
+      // Placed by the synodic month from a known new moon, so its phase matches the real date.
+      const sunAngle = Math.atan2(-earthPos.y, -earthPos.x);
+      const synodic = 29.5306;
+      // Days since the new moon of 6 Jan 2000, 18:14 UTC.
+      const sinceNew = ((((this.days - 5.26) % synodic) + synodic) % synodic) / synodic;
+      const ang = sunAngle + sinceNew * TAU;
+      const d = MOON_DISTANCE * earth.r;
+      this.setBody(moon, earthPos.x + d * Math.cos(ang), earthPos.y + d * Math.sin(ang), 0, Math.atan2(earthPos.y, earthPos.x));
+      moon.light = earth.light;
+      // Tidally locked: it turns once per orbit, keeping one face toward Earth.
+      moon.spin = ang + this.camAngle;
+    }
+
+    for (const b of this.bodies) {
+      const margin = b.r * (b.name === "saturn" ? 2.4 : 1.1);
+      b.visible = b.x > -margin && b.x < W + margin && b.y > -margin && b.y < H + margin;
+    }
+  }
+
+  private setBody(b: Body, x: number, y: number, z: number, lightAngle: number) {
+    const p = this.project(x, y, z);
+    const phys = PHYSICAL[b.name];
+    b.x = p.sx;
+    b.y = p.sy;
+    b.depth = p.depth;
+    b.r = this.rowHeight * EARTH_ROWS * Math.sqrt(phys.radius / PHYSICAL.earth.radius);
+    // Sunlight runs along the ecliptic, from the body back toward the Sun.
+    b.light = [-Math.cos(lightAngle), -Math.sin(lightAngle), 0];
+    // Spin axes stay fixed in space while the camera turns, tilted by the obliquity.
+    const ob = phys.obliquity * DEG;
+    const az = phys.poleLon * DEG - this.camAngle;
+    b.pole = [Math.sin(ob) * Math.cos(az), Math.sin(ob) * Math.sin(az), Math.cos(ob)];
+    b.ref = [Math.cos(-this.camAngle), Math.sin(-this.camAngle), 0];
+    b.spin = ((this.days / phys.day) * TAU) / SPIN_SLOWDOWN;
+  }
+
+  /** Brightness of the Sun's glow at the current stop: strongest near Earth, faint by Neptune. */
+  sunGlow() {
+    return clamp(1.25 * (this.logRadius(1) / Math.max(this.camR, 1)), 0.15, 1);
+  }
+}

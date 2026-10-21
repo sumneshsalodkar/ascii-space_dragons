@@ -1,4 +1,5 @@
 import { AsciiRenderer } from "./renderer";
+import type { SolarOptions } from "./solar";
 import { World, type SharkSpec } from "./world";
 
 const STEP = 1 / 60;
@@ -20,9 +21,9 @@ export class OceanEngine {
   private intersectionObserver: IntersectionObserver;
   private disposed = false;
 
-  constructor(private canvas: HTMLCanvasElement, sharks?: SharkSpec[]) {
+  constructor(private canvas: HTMLCanvasElement, sharks?: SharkSpec[], solar?: SolarOptions) {
     this.world = new World(sharks);
-    this.renderer = new AsciiRenderer(canvas);
+    this.renderer = new AsciiRenderer(canvas, solar);
     this.renderer.setFontFamily(getComputedStyle(canvas).fontFamily);
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 

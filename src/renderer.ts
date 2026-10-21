@@ -3,11 +3,14 @@
  *   1. a black cell grid with drifting interplanetary dust
  *   2. a wake field that diffuses where things fly, lighting the dust blue
  *   3. parallax star layers, one glyph per cell, tinted by star colour
- *   4. fish as minimal ASCII dashes, one per cell, glinting on hard turns
- *   5. sharks rasterised cell-by-cell with supersampled edges: grey blocks
+ *   4. the Sun's glow, the asteroid belt, and sunlit planets (see bodies.ts)
+ *   5. fish as minimal ASCII dashes, one per cell, glinting on hard turns
+ *   6. sharks rasterised cell-by-cell with supersampled edges: grey blocks
  *      shaded by the light, dense glyphs, and shimmering accent colours
  */
+import { BodyLayer } from "./bodies";
 import { clamp, hash3, smoothstep } from "./math";
+import { SolarSystem, type SolarOptions } from "./solar";
 import { DUST_RGB, STAR_RGB, Space } from "./space";
 import { SHARK_NODES, type Shark, type SharkKind, type World } from "./world";
 
@@ -325,6 +328,8 @@ export class AsciiRenderer {
   private fishStyles = FISH_ALPHAS.map((a) => `rgba(230,238,255,${a})`);
 
   private space = new Space();
+  private solar: SolarSystem;
+  private bodies = new BodyLayer();
   private starStyles = STAR_RGB.map(([r, g, b]) =>
     Array.from({ length: SPACE_LEVELS }, (_, l) => `rgba(${r},${g},${b},${((l + 1) / SPACE_LEVELS).toFixed(2)})`),
   );
@@ -333,10 +338,11 @@ export class AsciiRenderer {
     (_, l) => `rgba(${DUST_RGB[0]},${DUST_RGB[1]},${DUST_RGB[2]},${((l + 1) / SPACE_LEVELS).toFixed(2)})`,
   );
 
-  constructor(private canvas: HTMLCanvasElement) {
+  constructor(private canvas: HTMLCanvasElement, solarOptions?: SolarOptions) {
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("2D canvas unavailable");
     this.ctx = ctx;
+    this.solar = new SolarSystem(solarOptions);
     this.bg = document.createElement("canvas");
 
     for (let c = 0; c < DOT_RGB.length; c++) {
@@ -400,6 +406,8 @@ export class AsciiRenderer {
       this.dotFreq[i] = 0.3 + hash3(col, row, 37) * 1.1;
     }
     this.space.resize(width, height, this.cw, this.ch);
+    this.solar.resize(width, height, this.ch);
+    this.bodies.resize(this.cols, this.rows, this.cw, this.ch);
     this.paintBackground();
   }
 
@@ -423,11 +431,14 @@ export class AsciiRenderer {
     this.depositWake(world);
     this.diffuse(dt);
     this.space.step(dt);
+    this.solar.step(dt);
+    this.bodies.rasterize(this.solar, t);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.bg, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+    this.drawSunGlow();
     this.markFish(world);
     this.drawDust(t);
     this.drawDots(t);
@@ -437,6 +448,9 @@ export class AsciiRenderer {
     ctx.textBaseline = "middle";
 
     this.drawStars(t);
+    const behindSharks = (i: number) => this.sharkFlag[i] !== 0;
+    this.bodies.drawBelt(ctx, this.solar, (i) => behindSharks(i) || this.fishStamp[i] === this.frameId);
+    this.bodies.draw(ctx, behindSharks);
     this.drawHeat();
     this.drawFish();
     this.drawSharks(t);
@@ -847,7 +861,8 @@ export class AsciiRenderer {
       for (const f of world.fish) {
         if (!f.alive || (f.depth > 0.78 ? 0 : 1) !== pass) continue;
         const i = this.cellIndex(f.x, f.y);
-        if (i < 0 || fishStamp[i] === frame || sharkFlag[i]) continue;
+        // Planets are near the camera's focus plane; fish pass behind them.
+        if (i < 0 || fishStamp[i] === frame || sharkFlag[i] || this.bodies.flag[i]) continue;
         fishStamp[i] = frame;
         const glint = clamp(Math.abs(f.turn) / 3.5, 0, 1);
         const v = 0.3 + (0.4 * (f.depth - 0.55)) / 0.45 + 0.3 * Math.max(glint, f.alarm);
@@ -868,9 +883,23 @@ export class AsciiRenderer {
     }
   }
 
-  /** Whether a cell is free for background glyphs (no shark or fish in it). */
+  /** Whether a cell is free for background glyphs (no planet, shark or fish in it). */
   private isOpen(i: number) {
-    return i >= 0 && !this.sharkFlag[i] && this.fishStamp[i] !== this.frameId;
+    return i >= 0 && !this.bodies.flag[i] && !this.sharkFlag[i] && this.fishStamp[i] !== this.frameId;
+  }
+
+  /** The Sun sits off-screen; only its warm glow reaches in from that side. */
+  private drawSunGlow() {
+    const { ctx, width: W, height: H } = this;
+    const { sunX, sunY } = this.solar;
+    const reach = Math.max(W, H) * 0.75;
+    const strength = this.solar.sunGlow();
+    const g = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, Math.max(1, -sunX) + reach);
+    g.addColorStop(0, `rgba(255,196,128,${(0.12 * strength).toFixed(3)})`);
+    g.addColorStop(0.55, `rgba(255,170,100,${(0.035 * strength).toFixed(3)})`);
+    g.addColorStop(1, "rgba(255,150,90,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
   }
 
   /** Dim motes of interplanetary dust, drawn as small squares like the ocean dots. */
@@ -943,7 +972,7 @@ export class AsciiRenderer {
     for (let i = 0; i < n; i++) {
       const e = energy[i];
       const kind = dotKind[i];
-      if (sharkFlag[i] || fishStamp[i] === frameId || (kind === 0 && e < 0.45)) {
+      if (sharkFlag[i] || this.bodies.flag[i] || fishStamp[i] === frameId || (kind === 0 && e < 0.45)) {
         bucketOf[i] = SKIP;
         continue;
       }

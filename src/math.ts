@@ -32,6 +32,43 @@ export function hash3(x: number, y: number, z: number) {
   return (h >>> 0) / 4294967296;
 }
 
+/** Smooth 3D value noise in [0, 1), built on hash3. Seeded so each body gets its own map. */
+export function noise3(x: number, y: number, z: number, seed: number) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const zi = Math.floor(z);
+  const fx = x - xi;
+  const fy = y - yi;
+  const fz = z - zi;
+  const u = fx * fx * (3 - 2 * fx);
+  const v = fy * fy * (3 - 2 * fy);
+  const w = fz * fz * (3 - 2 * fz);
+  const c = (dx: number, dy: number, dz: number) => hash3(xi + dx + seed * 131, yi + dy, zi + dz);
+  const x00 = c(0, 0, 0) + (c(1, 0, 0) - c(0, 0, 0)) * u;
+  const x10 = c(0, 1, 0) + (c(1, 1, 0) - c(0, 1, 0)) * u;
+  const x01 = c(0, 0, 1) + (c(1, 0, 1) - c(0, 0, 1)) * u;
+  const x11 = c(0, 1, 1) + (c(1, 1, 1) - c(0, 1, 1)) * u;
+  const y0 = x00 + (x10 - x00) * v;
+  const y1 = x01 + (x11 - x01) * v;
+  return y0 + (y1 - y0) * w;
+}
+
+/** Fractal (fbm) value noise: a few octaves of noise3, normalised to [0, 1). */
+export function fbm3(x: number, y: number, z: number, seed: number, octaves = 4) {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    sum += noise3(x, y, z, seed + o * 17) * amp;
+    norm += amp;
+    x *= 2.03;
+    y *= 2.03;
+    z *= 2.03;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
 const K1 = 1 / 260;
 const K2 = 1 / 310;
 const K3 = 1 / 190;
