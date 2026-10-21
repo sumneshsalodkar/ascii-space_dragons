@@ -22,13 +22,15 @@ the sharks.
 
 ## What's real and what's scaled
 
-- Planets follow Keplerian orbits from J2000 elements, so the scene opens on
-  today's actual positions, and the Moon's phase matches the real date.
-- Sunlight is a Lambert term from the Sun's true direction, so phases,
-  terminators, Saturn's ring shadow and the planet's shadow on its rings come
-  from the geometry. Spin axes keep their real tilts.
+- Real: planets follow Keplerian orbits from J2000 elements, so the scene
+  opens on today's actual positions, and the Moon sits where it really is
+  relative to the Sun. Spin axes keep their real tilts, apart from Saturn's.
+- Fantasy: every body is lit by one soft key light from the viewer's upper
+  left, so each shows a full disc with no night side or phases. Saturn's axis
+  is fixed relative to the viewer so its rings always show open; its real axis
+  leaves them near edge-on for years at a time, as they are now.
 - Scaled for the screen: distance from the Sun is logarithmic, sizes are
-  square-root, the Moon sits much closer to Earth than it really does, and
+  compressed, the Moon sits much closer to Earth than it really does, and
   spin is slowed 30× so fast rotators don't flicker.
 
 ## Source and license

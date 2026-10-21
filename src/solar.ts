@@ -4,10 +4,13 @@
  * and a camera that drifts from one region to the next.
  *
  * Positions keep their true angles, but distance from the Sun is drawn on a
- * log scale and sizes on a square-root scale; at true scale every planet
+ * log scale and sizes on a compressed power scale; at true scale every planet
  * would be smaller than one cell. The camera looks down at the ecliptic from
- * VIEW_ELEVATION above it, so orbits read as flattened ellipses and planets
- * on the far side of the Sun show full phases, near-side ones crescents.
+ * VIEW_ELEVATION above it, so orbits read as flattened ellipses.
+ *
+ * Lighting is a deliberate fantasy: every body is lit by one soft key light
+ * from the viewer's upper left, so each shows a full disc instead of the
+ * half-lit phases the Sun's true direction would give.
  */
 import { TAU, angleDiff, clamp, rand, smoothstep } from "./math";
 
@@ -67,10 +70,38 @@ const VIEW_ELEVATION = (28 * Math.PI) / 180;
 export const SIN_E = Math.sin(VIEW_ELEVATION);
 export const COS_E = Math.cos(VIEW_ELEVATION);
 
+/**
+ * Saturn's spin axis, fixed relative to the viewer so the rings always show
+ * open by RING_OPENING and rolled by RING_ROLL. Its real axis would leave them
+ * close to edge-on for years at a time, as they are now (they crossed edge-on in 2025).
+ */
+const RING_OPENING = (22 * Math.PI) / 180;
+const RING_ROLL = (-14 * Math.PI) / 180;
+const SATURN_POLE: [number, number, number] = (() => {
+  const v = Math.sin(RING_OPENING);
+  const u = Math.cos(RING_OPENING) * Math.cos(RING_ROLL);
+  const r = Math.cos(RING_OPENING) * Math.sin(RING_ROLL);
+  return [r, u * SIN_E - v * COS_E, u * COS_E + v * SIN_E];
+})();
+
+/** The key light, in the camera frame: mostly from the viewer, raised and to the left. */
+const KEY_LIGHT: [number, number, number] = (() => {
+  // Screen basis: right (1,0,0), up (0,sinE,cosE), toward viewer (0,-cosE,sinE).
+  const r = -0.38;
+  const u = 0.42;
+  const v = 0.82;
+  const x = r;
+  const y = u * SIN_E - v * COS_E;
+  const z = u * COS_E + v * SIN_E;
+  const len = Math.hypot(x, y, z);
+  return [x / len, y / len, z / len];
+})();
+
 /** Log-scale anchor: distances well under this compress least. */
 const LOG_ANCHOR_AU = 0.4;
-/** Planet radius in cell rows for an Earth-sized body. */
-const EARTH_ROWS = 3.2;
+/** Planet radius in cell rows for an Earth-sized body, and how hard sizes are compressed. */
+const EARTH_ROWS = 4.6;
+const SIZE_EXPONENT = 0.4;
 /** The Moon's drawn distance, in Earth radii (the true figure is about 60). */
 const MOON_DISTANCE = 3.8;
 
@@ -90,7 +121,7 @@ export interface Body {
   r: number;
   /** Larger is farther from the viewer; bodies draw far to near. */
   depth: number;
-  /** Unit vector from the body toward the Sun, in the camera frame (x right, y away, z up). */
+  /** Unit vector toward the key light, in the camera frame (x right, y away, z up). */
   light: [number, number, number];
   /** Unit spin axis in the camera frame. */
   pole: [number, number, number];
@@ -278,7 +309,7 @@ export class SolarSystem {
       const ang = h.theta - this.camAngle;
       const cx = r * Math.cos(ang);
       const cy = r * Math.sin(ang);
-      this.setBody(b, cx, cy, 0, ang);
+      this.setBody(b, cx, cy, 0);
       if (b.name === "earth") {
         earth = b;
         earthPos = { x: cx, y: cy };
@@ -287,15 +318,14 @@ export class SolarSystem {
 
     const moon = this.bodies.find((b) => b.name === "moon")!;
     if (earth) {
-      // Placed by the synodic month from a known new moon, so its phase matches the real date.
+      // Placed by the synodic month from a known new moon, so it sits where it really is relative to the Sun.
       const sunAngle = Math.atan2(-earthPos.y, -earthPos.x);
       const synodic = 29.5306;
       // Days since the new moon of 6 Jan 2000, 18:14 UTC.
       const sinceNew = ((((this.days - 5.26) % synodic) + synodic) % synodic) / synodic;
       const ang = sunAngle + sinceNew * TAU;
       const d = MOON_DISTANCE * earth.r;
-      this.setBody(moon, earthPos.x + d * Math.cos(ang), earthPos.y + d * Math.sin(ang), 0, Math.atan2(earthPos.y, earthPos.x));
-      moon.light = earth.light;
+      this.setBody(moon, earthPos.x + d * Math.cos(ang), earthPos.y + d * Math.sin(ang), 0);
       // Tidally locked: it turns once per orbit, keeping one face toward Earth.
       moon.spin = ang + this.camAngle;
     }
@@ -306,19 +336,22 @@ export class SolarSystem {
     }
   }
 
-  private setBody(b: Body, x: number, y: number, z: number, lightAngle: number) {
+  private setBody(b: Body, x: number, y: number, z: number) {
     const p = this.project(x, y, z);
     const phys = PHYSICAL[b.name];
     b.x = p.sx;
     b.y = p.sy;
     b.depth = p.depth;
-    b.r = this.rowHeight * EARTH_ROWS * Math.sqrt(phys.radius / PHYSICAL.earth.radius);
-    // Sunlight runs along the ecliptic, from the body back toward the Sun.
-    b.light = [-Math.cos(lightAngle), -Math.sin(lightAngle), 0];
+    b.r = this.rowHeight * EARTH_ROWS * Math.pow(phys.radius / PHYSICAL.earth.radius, SIZE_EXPONENT);
+    b.light = KEY_LIGHT;
     // Spin axes stay fixed in space while the camera turns, tilted by the obliquity.
-    const ob = phys.obliquity * DEG;
-    const az = phys.poleLon * DEG - this.camAngle;
-    b.pole = [Math.sin(ob) * Math.cos(az), Math.sin(ob) * Math.sin(az), Math.cos(ob)];
+    if (b.name === "saturn") {
+      b.pole = SATURN_POLE;
+    } else {
+      const ob = phys.obliquity * DEG;
+      const az = phys.poleLon * DEG - this.camAngle;
+      b.pole = [Math.sin(ob) * Math.cos(az), Math.sin(ob) * Math.sin(az), Math.cos(ob)];
+    }
     b.ref = [Math.cos(-this.camAngle), Math.sin(-this.camAngle), 0];
     b.spin = ((this.days / phys.day) * TAU) / SPIN_SLOWDOWN;
   }

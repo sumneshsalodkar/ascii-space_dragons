@@ -3,18 +3,16 @@
  * (z along the spin axis, turning with the planet). Colours are albedo, before
  * lighting, toned down for a dark background.
  */
-import { clamp, fbm3, hash3, smoothstep } from "./math";
+import { clamp, fbm3, smoothstep } from "./math";
 import type { BodyName } from "./solar";
 
 export type RGB = [number, number, number];
 
 export interface Surface {
   rgb: RGB;
-  /** Earth's night side: a warm city light in this spot. */
-  cityLight: boolean;
 }
 
-const out: Surface = { rgb: [0, 0, 0], cityLight: false };
+const out: Surface = { rgb: [0, 0, 0] };
 
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
@@ -32,7 +30,6 @@ const CLOUD: RGB = [236, 238, 244];
 export function surface(name: BodyName, x: number, y: number, z: number, t: number): Surface {
   const lat = Math.asin(clamp(z, -1, 1));
   const absLat = Math.abs(lat);
-  out.cityLight = false;
 
   switch (name) {
     case "earth": {
@@ -43,7 +40,6 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
         // Deserts in the subtropics, forest elsewhere.
         const dry = smoothstep(0.2, 0.32, absLat) * (1 - smoothstep(0.55, 0.7, absLat));
         rgb = mix(FOREST, DESERT, clamp(dry * 1.3 * fbm3(x * 4, y * 4, z * 4, 2) + 0.15, 0, 1));
-        out.cityLight = hash3(Math.round(x * 60), Math.round(y * 60), Math.round(z * 60)) > 0.9 && absLat < 1.1;
       } else {
         rgb = mix(OCEAN, SHALLOW, smoothstep(0.46, 0.52, h));
       }
@@ -61,10 +57,11 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
       return out;
     }
     case "jupiter": {
-      // Alternating pale zones and rust belts, warped by turbulence.
-      const warp = fbm3(x * 3, y * 3, z * 9, 5) * 1.4;
-      const band = Math.sin(lat * 15 + warp);
-      let rgb = mix([226, 212, 182], [172, 120, 84], smoothstep(-0.2, 0.6, band));
+      // Belts and zones of uneven width, warped by turbulence, greying toward the poles.
+      const warp = fbm3(x * 3, y * 3, z * 9, 5) * 1.2;
+      const v = 0.55 * Math.sin(lat * 11 + warp) + 0.35 * Math.sin(lat * 23 + 1.3 + warp * 0.5) + 0.2 * Math.sin(lat * 5);
+      let rgb = mix([232, 218, 190], [176, 126, 92], smoothstep(-0.1, 0.75, v) * 0.85);
+      rgb = mix(rgb, [150, 140, 128], smoothstep(0.95, 1.3, absLat));
       // Great Red Spot, 22° south.
       const lon = Math.atan2(y, x);
       const d = (lon / 0.32) ** 2 + ((lat + 0.384) / 0.12) ** 2;

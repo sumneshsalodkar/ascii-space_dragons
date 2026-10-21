@@ -4,12 +4,12 @@
  * with a glyph, partly covered cells a light edge glyph.
  *
  * Each sample is an orthographic ray from the viewer. It hits the sphere, the
- * ring plane, or neither. Sphere points are lit by the Sun with a Lambert
- * term (so phases and the terminator fall out of the geometry), and Saturn's
- * rings shadow the planet and fall into its shadow in turn.
+ * ring plane, or neither. Sphere points take a soft key light with limb
+ * darkening, so every disc reads in full, and planets with air get a
+ * glowing rim. Saturn's rings pass in front of and behind the planet.
  */
 import { clamp, hash3 } from "./math";
-import { COS_E, SIN_E, type Asteroid, type Body, type SolarSystem } from "./solar";
+import { COS_E, SIN_E, type Asteroid, type Body, type BodyName, type SolarSystem } from "./solar";
 import { RING_RGB, ringDensity, surface } from "./surfaces";
 
 const SKIN_RAMP = ":;t%SX8#@";
@@ -17,8 +17,16 @@ const EDGE_HEAVY = ":;";
 const EDGE_LIGHT = ".',`";
 const RING_GLYPHS = "=-~";
 const SUBSAMPLES = [0.25, 0.3, 0.75, 0.3, 0.25, 0.72, 0.75, 0.72];
-/** Overall brightness, kept low so planets sit behind text in dark mode. */
-const GAIN = 0.82;
+/** Overall brightness, kept below full so planets sit behind text in dark mode. */
+const GAIN = 0.92;
+
+/** Atmosphere tint for the rim of bodies that have air. */
+const ATMOSPHERE: Partial<Record<BodyName, [number, number, number]>> = {
+  earth: [120, 172, 255],
+  venus: [244, 224, 176],
+  uranus: [176, 232, 242],
+  neptune: [118, 156, 255],
+};
 
 const FLAG_BLOCK = 1;
 const FLAG_GLYPH = 2;
@@ -98,6 +106,19 @@ export class BodyLayer {
     return Hit.Sphere;
   }
 
+  /** Put the sphere point under (px, py) in this.n, ignoring the rings. */
+  private sphereAt(b: Body, px: number, py: number) {
+    const u = px / b.r;
+    const w = -py / b.r;
+    const d2 = u * u + w * w;
+    if (d2 >= 1) return false;
+    const k = Math.sqrt(1 - d2);
+    this.n[0] = u;
+    this.n[1] = w * UP[1] - k * COS_E;
+    this.n[2] = w * UP[2] + k * SIN_E;
+    return true;
+  }
+
   private rasterizeBody(b: Body, days: number) {
     const { cw, ch, cols, rows } = this;
     const reach = b.r * (b.name === "saturn" ? 2.3 : 1.02);
@@ -129,66 +150,62 @@ export class BodyLayer {
         const i = r * cols + c;
 
         if (center === Hit.Ring) {
-          this.ringCell(b, i, c, r, coverage, this.q);
-          continue;
-        }
-        if (center === Hit.None && ringHit) {
-          // Rings seen nearly edge-on are thinner than a cell; keep them as a faint line.
+          if (this.ringCell(b, i, c, r, coverage, this.q)) continue;
+          // Too faint to show (a gap): draw whatever lies behind it.
+          const px = x + cw / 2;
+          const py = y + ch / 2;
+          if (Math.hypot(px, py) >= b.r || !this.sphereAt(b, px, py)) continue;
+        } else if (center === Hit.None && ringHit) {
+          // Rings thinner than a cell still show as a faint line.
           this.ringCell(b, i, c, r, coverage, this.ringQ);
           continue;
         }
-        if (center === Hit.None) {
+        if (center === Hit.None && !ringHit) {
           // Silhouette edge: light the rim point nearest the cell centre.
           const px = x + cw / 2;
           const py = y + ch / 2;
           const len = Math.hypot(px, py) || 1;
           if (this.sample(b, (px / len) * b.r * 0.98, (py / len) * b.r * 0.98) !== Hit.Sphere) continue;
         }
-        const [cr, cg, cb, light, city] = this.shade(b, days);
-        if (center === Hit.Sphere && coverage >= 0.6) {
+        let [cr, cg, cb] = this.shade(b, days);
+        const air = ATMOSPHERE[b.name];
+        if (center !== Hit.None && coverage >= 0.6) {
+          // Air thickens toward the limb.
+          const facing = dot(this.n, TO_VIEWER);
+          if (air && facing < 0.45) {
+            const a = 0.45 * (1 - facing / 0.45);
+            cr += (air[0] * GAIN - cr) * a;
+            cg += (air[1] * GAIN - cg) * a;
+            cb += (air[2] * GAIN - cb) * a;
+          }
           this.flag[i] = FLAG_BLOCK;
           this.fill[i] = pack(cr, cg, cb);
           const lum = (0.3 * cr + 0.59 * cg + 0.11 * cb) / 255;
-          if (city) {
-            this.glyph[i] = 46; // "."
-            this.ink[i] = pack(214, 160, 88);
-          } else {
-            const jitter = Math.floor(hash3(c, r, 5) * 3) - 1;
-            this.glyph[i] = SKIN_RAMP.charCodeAt(clamp(Math.floor((1 - lum * 1.4) * 8.99) + jitter, 0, SKIN_RAMP.length - 1));
-            // Glyphs a shade darker than the block, so texture shows without noise.
-            const k = light < 0.08 ? 0.5 : 0.6;
-            this.ink[i] = pack(cr * k, cg * k, cb * k);
-          }
+          const jitter = Math.floor(hash3(c, r, 5) * 3) - 1;
+          this.glyph[i] = SKIN_RAMP.charCodeAt(clamp(Math.floor((1 - lum * 1.25) * 8.99) + jitter, 0, SKIN_RAMP.length - 1));
+          // Glyphs a shade darker than the block, so the texture shows without turning to noise.
+          this.ink[i] = pack(cr * 0.62, cg * 0.62, cb * 0.62);
         } else {
           this.flag[i] = FLAG_GLYPH;
           const set = coverage >= 0.5 ? EDGE_HEAVY : EDGE_LIGHT;
           this.glyph[i] = set.charCodeAt(Math.floor(hash3(c, r, 3) * set.length));
           const k = 0.55 + 0.45 * coverage;
-          this.ink[i] = pack(cr * k, cg * k, cb * k);
+          // The rim of a planet with air glows in its atmosphere's colour.
+          const [er, eg, eb] = air ? [air[0] * GAIN * 0.85, air[1] * GAIN * 0.85, air[2] * GAIN * 0.85] : [cr, cg, cb];
+          this.ink[i] = pack(er * k, eg * k, eb * k);
         }
       }
     }
   }
 
-  /** Colour and light at the last sphere sample (this.n). */
-  private shade(b: Body, days: number): [number, number, number, number, boolean] {
+  /** Colour at the last sphere sample (this.n), under the key light. */
+  private shade(b: Body, days: number): [number, number, number] {
     const n = this.n;
     const L = b.light;
-    const ndl = dot(n, L);
-    // Lambert in linear light, then gamma-encoded, as a camera would record it.
-    let light = 0.02 + 0.98 * Math.pow(Math.max(0, ndl), 1 / 2.2);
-
-    if (b.name === "saturn") {
-      // Ring shadow: follow the ray toward the Sun to the ring plane.
-      const denom = dot(L, b.pole);
-      if (Math.abs(denom) > 1e-4) {
-        const t = -dot(n, b.pole) / denom;
-        if (t > 0) {
-          const rho = Math.hypot(n[0] + t * L[0], n[1] + t * L[1], n[2] + t * L[2]);
-          light *= 1 - 0.8 * ringDensity(rho);
-        }
-      }
-    }
+    const diffuse = Math.max(0, dot(n, L));
+    // A soft fill keeps the far side of the disc readable; limb darkening rounds it.
+    const facing = Math.max(0, dot(n, TO_VIEWER));
+    const light = (0.4 + 0.6 * Math.pow(diffuse, 0.9)) * (0.68 + 0.32 * Math.sqrt(facing));
 
     // Into the body's own frame: z on the spin axis, x anchored to the equinox, turned by the spin.
     const p = b.pole;
@@ -204,31 +221,31 @@ export class BodyLayer {
     const sn = Math.sin(b.spin);
     const s = surface(b.name, bx * cs + by * sn, -bx * sn + by * cs, bz, days);
     const g = light * GAIN;
-    return [s.rgb[0] * g, s.rgb[1] * g, s.rgb[2] * g, light, s.cityLight && ndl < -0.05];
+    return [s.rgb[0] * g, s.rgb[1] * g, s.rgb[2] * g];
   }
 
+  /** Draw one ring cell; false when the ring there is too faint to show. */
   private ringCell(b: Body, i: number, c: number, r: number, coverage: number, q: V3) {
     const rho = Math.hypot(q[0], q[1], q[2]);
-    const L = b.light;
-    // In the planet's shadow when the ray toward the Sun passes through the sphere.
-    const along = dot(q, L);
-    const off = Math.hypot(q[0] - along * L[0], q[1] - along * L[1], q[2] - along * L[2]);
-    const shadow = along < 0 && off < 1 ? 0.08 : 1;
-    // Sunlight grazes the rings, so they light by the Sun's angle above the ring plane.
-    const sunAngle = clamp(Math.abs(dot(L, b.pole)) * 3, 0, 1);
-    const bright = ringDensity(rho) * (0.3 + 0.7 * sunAngle) * shadow * GAIN;
+    // The rings catch the key light by its angle to the ring plane.
+    const lit = 0.45 + 0.55 * clamp(Math.abs(dot(b.light, b.pole)) * 2, 0, 1);
+    const bright = ringDensity(rho) * lit * GAIN;
     const key = hash3(Math.round(rho * 60), 1, 2);
     if (coverage >= 0.6 && bright > 0.3) {
       this.flag[i] = FLAG_BLOCK;
       this.fill[i] = pack(RING_RGB[0] * bright * 0.8, RING_RGB[1] * bright * 0.8, RING_RGB[2] * bright * 0.8);
       this.glyph[i] = RING_GLYPHS.charCodeAt(Math.floor(key * RING_GLYPHS.length));
       this.ink[i] = pack(RING_RGB[0] * bright * 0.45, RING_RGB[1] * bright * 0.45, RING_RGB[2] * bright * 0.45);
-    } else if (bright > 0.04) {
+      return true;
+    }
+    if (bright > 0.02) {
       this.flag[i] = FLAG_GLYPH;
       this.glyph[i] = (bright > 0.2 ? "-:" : ".'").charCodeAt(Math.floor(hash3(c, r, 9) * 2));
       const k = Math.min(1, bright * 1.6);
       this.ink[i] = pack(RING_RGB[0] * k, RING_RGB[1] * k, RING_RGB[2] * k);
+      return true;
     }
+    return false;
   }
 
   /** Draw the asteroid belt as dim specks, behind the bodies and anything in skip(). */
