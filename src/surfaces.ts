@@ -120,7 +120,9 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
       // Bright butterscotch plains with darker basalt regions, as Mars looks in true colour.
       let rgb = mix([222, 132, 78], [150, 82, 54], smoothstep(0.5, 0.64, n) * 0.85);
       rgb = scale(rgb, craters(CRATERS.mars, x, y, z, 0.6));
-      if (absLat > 1.3) rgb = [220, 214, 210];
+      // Polar caps with a ragged, soft edge rather than a flat white band.
+      const cap = smoothstep(1.2, 1.34, absLat + 0.08 * (fbm3(x * 6, y * 6, z * 6, 9) - 0.5));
+      rgb = mix(rgb, [220, 214, 210], cap);
       out.rgb = rgb;
       return out;
     }

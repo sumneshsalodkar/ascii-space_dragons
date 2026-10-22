@@ -33,13 +33,15 @@ export function dragonHalfWidth(s: number) {
 
 /**
  * The least half-width, in cells, each part may shrink to on a small screen:
- * a skull at least 4 cells wide, a neck about 0.7 of it (argonaut's lizard),
- * and a tail that never drops under about 1.5 cells across.
+ * a skull at least 4 cells wide, a neck pinched to about half of it so the
+ * head reads apart from the chest, and a tail that never drops under about
+ * 1.5 cells across.
  */
 function minHalfCells(s: number) {
   if (s < 0.03) return 1.2 + (0.8 * s) / 0.03;
   if (s < 0.11) return 2.0;
-  if (s < 0.135) return 2.0 - (0.6 * (s - 0.11)) / 0.025;
+  if (s < 0.135) return 2.0 - (1.0 * (s - 0.11)) / 0.025;
+  if (s < 0.22) return 1.0;
   if (s < 0.57) return 1.4;
   return 1.4 - (0.65 * Math.min(1, (s - 0.57) / 0.41));
 }
@@ -63,18 +65,18 @@ export function dragonSway(s: number) {
 /**
  * Wing outline at full reach in the shoulder frame: back = distance behind the
  * shoulder, out = distance from the body's centre line. out is scaled by reach.
+ * Three fingers rather than four: at 40-odd cells of span, a fourth finger and
+ * its scallop quantise into ragged steps instead of reading as a notch.
  */
 const WING: [number, number][] = [
   [-0.03, 0.045], // root, leading edge
   [0.0, 0.17], // elbow
   [0.02, 0.21], // wrist
   [0.09, 0.4], // first finger tip (wing tip), swept back
-  [0.12, 0.25], // scallop
-  [0.18, 0.33], // second finger tip
-  [0.185, 0.19], // scallop
-  [0.25, 0.24], // third finger tip
-  [0.235, 0.12], // scallop
-  [0.285, 0.14], // fourth finger tip
+  [0.15, 0.26], // scallop
+  [0.21, 0.3], // second finger tip
+  [0.22, 0.16], // scallop
+  [0.28, 0.15], // third finger tip
   [0.21, 0.05], // root, trailing edge
 ];
 /** Arm (root → elbow → wrist) and finger bones (wrist → each finger tip). */
@@ -86,7 +88,6 @@ const FINGERS: [number, number][] = [
   [2, 3],
   [2, 5],
   [2, 7],
-  [2, 9],
 ];
 /** The wingtip, for trails. */
 export const WING_TIP = WING[3];
@@ -167,7 +168,7 @@ export function sampleDragonBody(s: number, a: number, L: number, cell: number, 
     } else if (s < 0.105 && across > 0.78) {
       out.part = Part.Jaw;
       out.shade = 0.5;
-    } else if (s > 0.135 && s < 0.9 && across < Math.max(0.24, (0.55 * cell) / w)) {
+    } else if (s > 0.135 && s < 0.9 && across < Math.max(0.12, (0.5 * cell) / w)) {
       // One continuous ridge down the spine, a little lighter than the hide around it.
       out.part = Part.Ridge;
       out.shade = Math.min(1, out.shade + 0.12 * (1 - smoothstep(0.5, 0.9, s)));

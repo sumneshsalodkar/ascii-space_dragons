@@ -13,7 +13,7 @@
  * so stragglers get picked off. Eaten fish come back later as new schools
  * swimming in from the edges, which keeps the population steady.
  */
-import { angleDiff, clamp, current, rand, randInt, TAU } from "./math";
+import { angleDiff, clamp, current, rand, randInt, smoothstep, TAU } from "./math";
 import { pickSpecies, SPECIES } from "./species";
 
 /** Spine joints; enough that a long tail sways in a smooth curve rather than in steps. */
@@ -25,11 +25,12 @@ export type SharkKind = "classic" | "hammerhead" | "zebra" | "tiger" | "greatham
 /** Which sharks to put in the water; size is relative to the biggest. */
 export type SharkSpec = { kind: SharkKind; size: number };
 
-// Three dragons at different depths: few enough to stay calm behind text.
+// One big hero dragon and two far, smaller ones: few enough to stay calm behind text,
+// and the hero large enough (about 40 cells of wingspan) for its fingers and scales to read.
 const DEFAULT_SHARKS: SharkSpec[] = [
   { kind: "crimson", size: 1 },
-  { kind: "emerald", size: 0.8 },
-  { kind: "violet", size: 0.7 },
+  { kind: "emerald", size: 0.6 },
+  { kind: "violet", size: 0.48 },
 ];
 
 export interface Fish {
@@ -87,13 +88,27 @@ export interface Shark {
  * 30%, so a raised wing never thins below a cell.
  */
 export function wingReach(sh: Shark) {
-  return (1 - 0.62 * sh.tuck) * (1 - 0.3 * sh.flap * (0.5 + 0.5 * Math.sin(sh.wingPhase)));
+  return (1 - 0.62 * sh.tuck) * (1 - 0.3 * sh.flap * (0.5 + 0.5 * Math.sin(posedPhase(sh.wingPhase))));
+}
+
+/**
+ * The wingbeat snapped to three key poses (downstroke, glide, upstroke), each
+ * held for a moment with an eased move to the next, the way Stone Story RPG
+ * animates by keyframe: a wing that drifts through every in-between makes its
+ * edge glyphs flicker, while held poses read as deliberate beats.
+ */
+export function posedPhase(phase: number) {
+  const seg = TAU / 3;
+  const k = Math.floor(phase / seg);
+  return (k + smoothstep(0.4, 1, phase / seg - k)) * seg;
 }
 
 const DRAGON_KINDS = new Set<SharkKind>(["crimson", "emerald", "violet", "gold"]);
 
-/** Share of time a dragon spends in bursts of wingbeats rather than gliding. */
+/** Share of time a dragon spends in bursts of wingbeats rather than its slow cruising beat. */
 const FLAPPING = 0.35;
+/** Wingbeat strength while cruising between bursts. */
+const CRUISE_FLAP = 0.45;
 
 export interface WorldEvent {
   kind: "eat" | "splash";
@@ -115,6 +130,8 @@ export class World {
   sharks: Shark[] = [];
   events: WorldEvent[] = [];
   pointer = { x: 0, y: 0, active: false };
+  /** Planets on screen (centre and radius, px); dragons arc around them rather than crowd them. */
+  obstacles: { x: number; y: number; r: number }[] = [];
 
   /** Fish neighbourhood radius; the spatial hash bucket size matches it. */
   private perception = 60;
@@ -166,7 +183,7 @@ export class World {
     for (let i = 0; i < sharkCount; i++) {
       const { kind, size } = this.sharkSpecs[i];
       // Dragons are drawn larger than sharks, so a face fits in a head about 5 cells across.
-      const length = baseLength * size * (DRAGON_KINDS.has(kind) ? 1.15 : 1);
+      const length = baseLength * size * (DRAGON_KINDS.has(kind) ? 1.45 : 1);
       const orbitRadius = minSide * rand(0.28, 0.4);
       const a = (i / sharkCount) * TAU + rand(-0.4, 0.4);
       const orbitDir: 1 | -1 = i % 2 === 0 ? 1 : -1;
@@ -561,6 +578,19 @@ export class World {
         dy += (ey / e) * w;
       }
 
+      // Arc around planets in view: pushed out and along, in the dragon's own orbit direction.
+      for (const o of this.obstacles) {
+        const ox = hx - o.x;
+        const oy = hy - o.y;
+        const d = Math.hypot(ox, oy) || 1e-3;
+        const range = o.r * 1.5 + L * 0.2;
+        if (d < range) {
+          const w = (1 - d / range) * 2.6;
+          dx += (ox / d) * w - (oy / d) * sh.orbitDir * w * 0.7;
+          dy += (oy / d) * w + (ox / d) * sh.orbitDir * w * 0.7;
+        }
+      }
+
       // Turn back once the snout leaves the frame, so bodies dip off-screen
       // now and then but the sharks never wander away for good.
       const over = Math.max(-hx, hx - W, -hy, hy - H);
@@ -586,10 +616,10 @@ export class World {
       sh.speed += (targetSpeed - sh.speed) * Math.min(1, dt * 1.1);
       sh.phase += dt * (2 + sh.speed / 24);
 
-      // Wings: glide with the odd burst of beats on each dragon's own timer, and beat
-      // through hard turns; bigger dragons beat more slowly.
+      // Wings: a slow cruising beat, with bursts on each dragon's own timer and through
+      // hard turns; bigger dragons beat more slowly.
       const burst = Math.sin(time * 0.45 + sh.id * 2.1) > 1 - 2 * FLAPPING;
-      const flapTarget = burst || Math.abs(sh.turn) > 0.8 ? 0.9 : 0;
+      const flapTarget = burst || Math.abs(sh.turn) > 0.8 ? 0.9 : CRUISE_FLAP;
       sh.flap += (flapTarget - sh.flap) * Math.min(1, dt * 2.5);
       sh.wingPhase += dt * (3 + 900 / (L + 60)) * (0.25 + sh.flap);
 

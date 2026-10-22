@@ -25,14 +25,59 @@ const EDGE_HEAVY = ":;";
 const EDGE_LIGHT = ".',`";
 const SUBSAMPLES = [0.25, 0.3, 0.75, 0.3, 0.25, 0.72, 0.75, 0.72];
 /**
- * Bodies smaller than this many rows in radius are drawn at 2×2 detail per
- * cell: each quarter of a cell is shaded on its own, like the block elements
- * ▘▝▖▗, with soft edges and no glyphs. At a few cells across, whole-cell
- * glyphs and edge strokes break the disc into what reads as rows of text.
+ * Bodies smaller than this many rows in radius (moons, and every potato) get a
+ * drawn outline: each rim cell takes the glyph whose shape best matches how the
+ * body covers it, the way phoon and classic ASCII moons trace a disc with
+ * ( ) _ / \, instead of soft dots, which leave a small body reading as a blob.
  */
-const SMALL_ROWS = 2.6;
-/** Four coverage samples inside each quarter-cell, as fractions of the quarter. */
-const QUARTER_SAMPLES = [0.25, 0.25, 0.75, 0.25, 0.25, 0.75, 0.75, 0.75];
+const SMALL_ROWS = 4;
+/** Six samples per cell (two across, three down: TL, TR, ML, MR, BL, BR), for outline matching. */
+const SHAPE_SAMPLES = [0.25, 0.17, 0.75, 0.17, 0.25, 0.5, 0.75, 0.5, 0.25, 0.83, 0.75, 0.83];
+/**
+ * Outline glyphs, each with the coverage pattern it stands for at the six
+ * samples: a cell whose right side is inside the body is on its left edge and
+ * takes "(", one covered along the bottom is on its top edge and takes "_", and
+ * so on round the rim. The nearest pattern wins (a small version of Alex
+ * Harri's shape vectors).
+ */
+const OUTLINE: [string, number[]][] = [
+  ["(", [0.3, 1, 0, 1, 0.3, 1]],
+  [")", [1, 0.3, 1, 0, 1, 0.3]],
+  ["_", [0, 0, 0, 0, 1, 1]],
+  ["-", [0, 0, 1, 1, 1, 1]],
+  ["-", [1, 1, 1, 1, 0, 0]],
+  ["'", [1, 1, 0, 0, 0, 0]],
+  ["/", [0, 0, 0, 1, 1, 1]],
+  ["/", [1, 1, 1, 0, 0, 0]],
+  ["\\", [0, 0, 1, 0, 1, 1]],
+  ["\\", [1, 1, 0, 1, 0, 0]],
+  [".", [0, 0, 0, 0, 1, 0]],
+  [".", [0, 0, 0, 0, 0, 1]],
+  ["'", [1, 0, 0, 0, 0, 0]],
+  ["'", [0, 1, 0, 0, 0, 0]],
+];
+/**
+ * Hand-placed craters on small bodies: a direction in the body's own frame and
+ * an angular radius (rad). Procedural craters at a moon's size are smaller than
+ * a cell and average away; a few authored ones, a cell or two across, read.
+ */
+const STAMPS: Partial<Record<BodyName, [number, number, number, number][]>> = {
+  // Tycho, Copernicus, Plato and one on the far side.
+  moon: [
+    [0.716, -0.139, -0.682, 0.2],
+    [0.925, -0.337, 0.174, 0.17],
+    [0.622, -0.098, 0.777, 0.15],
+    [-0.6, 0.6, 0.5, 0.22],
+  ],
+  // Stickney, a third of Phobos across.
+  phobos: [[0.8, 0.6, 0, 0.45]],
+  deimos: [[-0.6, 0.5, 0.62, 0.3]],
+  callisto: [
+    [0.5, -0.7, 0.5, 0.3],
+    [-0.4, 0.3, -0.85, 0.2],
+  ],
+  ganymede: [[-0.7, 0.3, -0.65, 0.26]],
+};
 /** Overall brightness, kept below full so planets sit behind text in dark mode. */
 const GAIN = 0.92;
 /** Light on the side turned away from the key light. */
@@ -71,9 +116,6 @@ const HALO: Partial<Record<BodyName, [number, number, number]>> = {
 
 const FLAG_BLOCK = 1;
 const FLAG_GLYPH = 2;
-/** Four separately coloured quarters (small bodies). */
-const FLAG_QUARTERS = 3;
-const EMPTY = -1;
 
 type V3 = [number, number, number];
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -98,8 +140,6 @@ export class BodyLayer {
   private fill = new Int32Array(0);
   private ink = new Int32Array(0);
   private glyph = new Uint16Array(0);
-  /** Quarter colours for FLAG_QUARTERS cells, four per cell (top-left, top-right, bottom-left, bottom-right). */
-  private quarters = new Int32Array(0);
   private cols = 0;
   private rows = 0;
   private cw = 12;
@@ -116,6 +156,10 @@ export class BodyLayer {
   private q: V3 = [0, 0, 0];
   /** Surface direction in the body's own frame at the last potato hit. */
   private bodyDir: V3 = [1, 0, 0];
+  /** Surface direction in the body's own frame at the last shaded point, any body. */
+  private dir: V3 = [1, 0, 0];
+  /** The key light in the current body's own frame. */
+  private lightBody: V3 = [1, 0, 0];
 
   resize(cols: number, rows: number, cw: number, ch: number) {
     this.cols = cols;
@@ -127,7 +171,6 @@ export class BodyLayer {
     this.fill = new Int32Array(n);
     this.ink = new Int32Array(n);
     this.glyph = new Uint16Array(n);
-    this.quarters = new Int32Array(n * 4);
   }
 
   /**
@@ -305,6 +348,8 @@ export class BodyLayer {
     const along = qx * L[0] + qy * L[1] + qz * L[2];
     const off = Math.hypot(qx - along * L[0], qy - along * L[1], qz - along * L[2]);
     s.ringLight = along < 0 && off < 1 ? 0.38 : 0.88;
+    // The far half of the ring, beyond the planet, sits a little dimmer than the near half.
+    if (qy > 0) s.ringLight *= 0.82;
   }
 
   private rasterizeBody(b: Body) {
@@ -315,12 +360,15 @@ export class BodyLayer {
     const r0 = Math.max(0, Math.floor((b.y - reach) / ch));
     const r1 = Math.min(rows - 1, Math.floor((b.y + reach) / ch));
     this.frame(b);
-    // Potatoes always get quarter-cell detail: their outline is what makes them read.
-    if (b.r < ch * SMALL_ROWS || POTATO[b.name]) {
+    const small = b.r < ch * SMALL_ROWS || !!POTATO[b.name];
+    if (small) {
+      this.toBody(b, b.light[0], b.light[1], b.light[2], this.lightBody);
       this.rasterizeSmall(b, c0, c1, r0, r1);
       return;
     }
     const samples = SUBSAMPLES;
+    // A body-anchored seed for rim glyphs, so they stay put as the disc crosses cells.
+    const seed = b.name.charCodeAt(0) + b.name.length * 31;
     const air = ATMOSPHERE[b.name];
     // The key light's direction on screen (y up), for the warm/cool rim.
     const lx = dot(b.light, RIGHT);
@@ -384,14 +432,16 @@ export class BodyLayer {
           // Ring over empty space is translucent: sparse dust where thin, solid only where dense.
           const v = ring * ringLight;
           if (v < 0.05) continue;
-          if (coverage >= 0.6 && ring >= 0.45) {
+          // Three levels, like the dragons' edges: solid block where dense and fully covered,
+          // a bright glyph alone at middling density, dim dust where thin.
+          if (coverage >= 0.8 && ring >= 0.5) {
             this.flag[i] = FLAG_BLOCK;
             this.fill[i] = pack(cr, cg, cb);
-            this.glyph[i] = this.ramp.charCodeAt(clamp(Math.round((1 - lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1));
+            this.glyph[i] = this.ramp.charCodeAt(clamp(Math.round((lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1));
             this.ink[i] = pack(cr * 0.55, cg * 0.55, cb * 0.55);
           } else {
             this.flag[i] = FLAG_GLYPH;
-            this.glyph[i] = (ring < 0.15 ? "." : ring < 0.3 ? ":" : "-").charCodeAt(0);
+            this.glyph[i] = (ring < 0.15 ? "." : ring < 0.28 ? ":" : ring < 0.42 ? "-" : "=").charCodeAt(0);
             const k = (0.55 + ring) * ringLight * GAIN;
             this.ink[i] = pack(RING_RGB[0] * k, RING_RGB[1] * k, RING_RGB[2] * k);
           }
@@ -402,7 +452,8 @@ export class BodyLayer {
           this.flag[i] = FLAG_BLOCK;
           this.fill[i] = pack(cr, cg, cb);
           // Dark glyphs on the block: little ink where it is bright, dense ink in shadow.
-          const idx = clamp(Math.round((1 - lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1);
+          // Dense glyphs on the lit side, sparse in shadow, so the shadow stays quiet (as Stark's planets).
+          const idx = clamp(Math.round((lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1);
           // A rare glint on bright skin, as the sharks shimmer.
           const tick = Math.floor(this.time * 1.2 + hash3(c, r, 11) * 7);
           if (lum > 0.45 && hash3(c, r, tick) < 0.012) {
@@ -418,7 +469,8 @@ export class BodyLayer {
           // the light and cool where it turns away.
           const len = Math.hypot(px, py) || 1;
           const set = coverage >= 0.5 ? EDGE_HEAVY : EDGE_LIGHT;
-          this.glyph[i] = set.charCodeAt(Math.floor(hash3(c, r, 3) * set.length));
+          const bin = Math.round(Math.atan2(py, px) / (Math.PI / 16));
+          this.glyph[i] = set.charCodeAt(Math.floor(hash3(bin, seed, 3) * set.length));
           const k = 0.55 + 0.45 * coverage;
           if (air) {
             this.ink[i] = pack(air[0] * GAIN * 0.85 * k, air[1] * GAIN * 0.85 * k, air[2] * GAIN * 0.85 * k);
@@ -433,68 +485,114 @@ export class BodyLayer {
     }
   }
 
-  /** Small bodies: each cell split into four quarters, each shaded and edge-faded on its own. */
+  /**
+   * Small bodies: interior cells are shaded blocks with ramp glyphs, like the
+   * planets, plus hand-placed craters; rim cells take a shape-matched outline
+   * glyph, bright where the rim faces the light (the cue that it is solid) and
+   * dim where it turns away.
+   */
   private rasterizeSmall(b: Body, c0: number, c1: number, r0: number, r1: number) {
     const { cw, ch, cols } = this;
-    const qw = cw / 2;
-    const qh = ch / 2;
+    const cover = [0, 0, 0, 0, 0, 0];
+    const lx = dot(b.light, RIGHT);
+    const ly = dot(b.light, UP);
+    const ll = Math.hypot(lx, ly) || 1;
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
+        const x = c * cw - b.x;
+        const y = r * ch - b.y;
+        let hits = 0;
+        for (let k = 0; k < 6; k++) {
+          cover[k] = this.sample(b, x + SHAPE_SAMPLES[k * 2] * cw, y + SHAPE_SAMPLES[k * 2 + 1] * ch).sphere ? 1 : 0;
+          hits += cover[k];
+        }
+        if (hits === 0) continue;
         const i = r * cols + c;
-        let any = false;
-        for (let q = 0; q < 4; q++) {
-          const qx = c * cw + (q % 2) * qw - b.x;
-          const qy = r * ch + (q >> 1) * qh - b.y;
-          let hits = 0;
-          for (let k = 0; k < QUARTER_SAMPLES.length; k += 2) {
-            if (this.sample(b, qx + QUARTER_SAMPLES[k] * qw, qy + QUARTER_SAMPLES[k + 1] * qh).sphere) hits++;
+        const px = x + cw / 2;
+        const py = y + ch / 2;
+        const centre = this.sample(b, px, py).sphere;
+
+        if (hits === 6 && centre) {
+          let [cr, cg, cb] = this.shade(b, ATMOSPHERE[b.name]);
+          const crater = this.crater(b);
+          if (crater.part === 2) [cr, cg, cb] = [cr * 1.2, cg * 1.2, cb * 1.2];
+          else if (crater.part === 3) [cr, cg, cb] = [cr * 0.8, cg * 0.8, cb * 0.8];
+          else if (crater.part === 1) [cr, cg, cb] = [cr * 0.7, cg * 0.7, cb * 0.7];
+          const lum = (0.3 * cr + 0.59 * cg + 0.11 * cb) / 255;
+          // Round moons are shaded blocks like the planets they orbit. Potatoes drop the block:
+          // glyphs alone carry them, as in classic ASCII, so they read as carved rock.
+          const bare = !!POTATO[b.name];
+          this.flag[i] = bare ? FLAG_GLYPH : FLAG_BLOCK;
+          this.fill[i] = pack(cr, cg, cb);
+          const inkK = bare ? 1.35 : 0.55;
+          if (crater.part === 1) {
+            // Near the limb a crater foreshortens to a slit.
+            const facing = dot(this.n, TO_VIEWER);
+            this.glyph[i] = (facing < 0.35 ? "-" : crater.big ? "O" : "o").charCodeAt(0);
+            const k = bare ? 1.1 : 0.35;
+            this.ink[i] = pack(cr * k, cg * k, cb * k);
+          } else {
+            const idx = clamp(Math.round((lum / 0.75) * (this.ramp.length - 1)), 1, this.ramp.length - 1);
+            this.glyph[i] = this.ramp.charCodeAt(idx);
+            this.ink[i] = pack(cr * inkK, cg * inkK, cb * inkK);
           }
-          const coverage = hits / 4;
-          let color = EMPTY;
-          if (coverage > 0) {
-            // Shade at the quarter's centre, or at the nearest rim point when the centre is just outside.
-            const px = qx + qw / 2;
-            const py = qy + qh / 2;
-            if (!this.sample(b, px, py).sphere) {
-              const len = Math.hypot(px, py) || 1;
-              const rim = this.silhouette(b, px, py) * b.r * 0.97;
-              this.sample(b, (px / len) * rim, (py / len) * rim);
-            }
-            const [cr, cg, cb] = this.shade(b, undefined);
-            // Crisp edges: a quarter is either in (drawn at full colour) or out, never a faded smear.
-            if (coverage >= 0.5 && 0.3 * cr + 0.59 * cg + 0.11 * cb > 4) {
-              color = pack(cr, cg, cb);
-              any = true;
-            }
+          continue;
+        }
+
+        // Rim: shade at the nearest surface point, then pick the outline glyph.
+        if (!centre) {
+          const len = Math.hypot(px, py) || 1;
+          const rim = this.silhouette(b, px, py) * b.r * 0.97;
+          if (!this.sample(b, (px / len) * rim, (py / len) * rim).sphere) continue;
+        }
+        const [cr, cg, cb] = this.shade(b, undefined);
+        let best = 0;
+        let bestD = Infinity;
+        for (let g = 0; g < OUTLINE.length; g++) {
+          const t = OUTLINE[g][1];
+          let d = 0;
+          for (let k = 0; k < 6; k++) d += (cover[k] - t[k]) ** 2;
+          if (d < bestD) {
+            bestD = d;
+            best = g;
           }
-          this.quarters[i * 4 + q] = color;
         }
-        if (!any) continue;
-        this.flag[i] = FLAG_QUARTERS;
-        // Cells the body fills completely also carry a glyph, picked by brightness like the
-        // planets', so moons share their ASCII texture; the quarters keep the outline crisp.
-        this.glyph[i] = 0;
-        let lr = 0;
-        let lg = 0;
-        let lb = 0;
-        let full = true;
-        for (let q = 0; q < 4; q++) {
-          const v = this.quarters[i * 4 + q];
-          if (v === EMPTY) {
-            full = false;
-            break;
-          }
-          lr += (v >> 16) & 255;
-          lg += (v >> 8) & 255;
-          lb += v & 255;
-        }
-        if (full) {
-          const lum = (0.3 * lr + 0.59 * lg + 0.11 * lb) / (4 * 255);
-          this.glyph[i] = this.ramp.charCodeAt(clamp(Math.round((1 - lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1));
-          this.ink[i] = pack((lr / 4) * 0.55, (lg / 4) * 0.55, (lb / 4) * 0.55);
-        }
+        const len = Math.hypot(px, py) || 1;
+        const facing = (px / len) * (lx / ll) - (py / len) * (ly / ll);
+        const k = (0.85 + 0.45 * Math.max(0, facing) - 0.25 * Math.max(0, -facing)) * (0.75 + 0.25 * (hits / 6));
+        this.flag[i] = FLAG_GLYPH;
+        this.glyph[i] = OUTLINE[best][0].charCodeAt(0);
+        this.ink[i] = pack(Math.max(cr * k, 40), Math.max(cg * k, 40), Math.max(cb * k, 44));
       }
     }
+  }
+
+  /** Whether the last shaded point lies in a stamped crater: 1 floor, 2 lit rim, 3 shadowed rim. */
+  private crater(b: Body) {
+    const out = { part: 0, big: false };
+    const stamps = STAMPS[b.name];
+    if (!stamps) return out;
+    const d = this.dir;
+    const L = this.lightBody;
+    for (const [x, y, z, rad] of stamps) {
+      const len = Math.hypot(x, y, z);
+      const cx = x / len;
+      const cy = y / len;
+      const cz = z / len;
+      const angle = Math.acos(clamp(d[0] * cx + d[1] * cy + d[2] * cz, -1, 1));
+      if (angle < rad) {
+        out.part = 1;
+        out.big = rad > 0.3 && angle < rad * 0.6;
+        return out;
+      }
+      if (angle < rad * 1.6) {
+        // The rim wall facing the light catches it; the one facing away is in shadow.
+        const toward = (d[0] - cx) * L[0] + (d[1] - cy) * L[1] + (d[2] - cz) * L[2];
+        out.part = toward > 0 ? 2 : 3;
+        return out;
+      }
+    }
+    return out;
   }
 
   /** The body's surface frame: z on the spin axis, x anchored to the equinox. Also the ring plane's axes. */
@@ -528,6 +626,9 @@ export class BodyLayer {
     if (POTATO[b.name]) {
       // Texture by position on the potato, not by its normal.
       const d = this.bodyDir;
+      this.dir[0] = d[0];
+      this.dir[1] = d[1];
+      this.dir[2] = d[2];
       s = surface(b.name, d[0], d[1], d[2], this.time);
     } else {
       const bx = dot(n, this.e1);
@@ -535,7 +636,10 @@ export class BodyLayer {
       const bz = dot(n, b.pole);
       const cs = Math.cos(b.spin);
       const sn = Math.sin(b.spin);
-      s = surface(b.name, bx * cs + by * sn, -bx * sn + by * cs, bz, this.time);
+      this.dir[0] = bx * cs + by * sn;
+      this.dir[1] = -bx * sn + by * cs;
+      this.dir[2] = bz;
+      s = surface(b.name, this.dir[0], this.dir[1], this.dir[2], this.time);
     }
     const g = light * GAIN;
     let cr = s.rgb[0] * g;
@@ -590,27 +694,6 @@ export class BodyLayer {
       if (!f || skip(i)) continue;
       const x = (i % cols) * cw;
       const y = ((i / cols) | 0) * ch;
-      if (f === FLAG_QUARTERS) {
-        // Quarters meet without a gap inside the cell; the cell keeps the grid's 1px border.
-        const hw = cw / 2;
-        const hh = ch / 2;
-        for (let q = 0; q < 4; q++) {
-          const color = this.quarters[i * 4 + q];
-          if (color === EMPTY) continue;
-          const qx = x + (q % 2) * hw;
-          const qy = y + (q >> 1) * hh;
-          const left = q % 2 === 0 ? 1 : 0;
-          const top = q < 2 ? 1 : 0;
-          ctx.fillStyle = unpack(color);
-          ctx.fillRect(Math.round(qx + left), Math.round(qy + top), Math.round(hw - left), Math.round(hh - top));
-        }
-        const g = this.glyph[i];
-        if (g > 32) {
-          ctx.fillStyle = unpack(this.ink[i]);
-          ctx.fillText(String.fromCharCode(g), x + cw / 2, y + ch / 2 + 1);
-        }
-        continue;
-      }
       if (f === FLAG_BLOCK) {
         ctx.fillStyle = unpack(this.fill[i]);
         ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);

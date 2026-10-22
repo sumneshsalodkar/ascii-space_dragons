@@ -75,14 +75,19 @@ const SATELLITES: Record<SatelliteName, { parent: PlanetName; distance: number; 
   callisto: { parent: "jupiter", distance: 3.9, lumpy: false },
   titan: { parent: "saturn", distance: 3.0, lumpy: false },
   // Mars's captured rocks are drawn big enough for their shapes and craters to read.
-  phobos: { parent: "mars", distance: 1.9, lumpy: true, minRows: 2.7 },
-  deimos: { parent: "mars", distance: 2.9, lumpy: true, minRows: 2.25 },
+  phobos: { parent: "mars", distance: 2.0, lumpy: true, minRows: 3.1 },
+  deimos: { parent: "mars", distance: 3.1, lumpy: true, minRows: 2.6 },
 };
 const MOON_SLOWDOWN = 20;
-/** Moons are drawn at this fraction of their planet's size, by the square root of their true ratio. */
-const MOON_SIZE = 0.6;
-/** Smallest moon radius in cell rows. */
-const MIN_MOON_ROWS = 1.9;
+/**
+ * Moon radius in cell rows: a floor plus a term in the moon's true size (relative
+ * to our Moon), so the large moons read as shapes (phoon's smallest legible moon
+ * is about 6 rows tall) and still differ visibly: Ganymede over Europa, say.
+ */
+const MOON_ROWS_FLOOR = 1.5;
+const MOON_ROWS_PER_MOON = 1.6;
+/** Our own Moon's radius in rows, large enough for its maria and craters to read. */
+const LUNA_ROWS = 3.1;
 
 const BELT_INNER = 2.15;
 const BELT_OUTER = 3.3;
@@ -408,9 +413,8 @@ export class SolarSystem {
       const c = Math.cos(ang) * d;
       const s = Math.sin(ang) * d;
       this.setBody(m, parent.pos[0] + c * e1[0] + s * e2[0], parent.pos[1] + c * e1[1] + s * e2[1], parent.pos[2] + c * e1[2] + s * e2[2]);
-      // Floor the size so even the smallest moons are a few cells across and read as a shape.
-      const floor = this.rowHeight * (sat.minRows ?? MIN_MOON_ROWS);
-      m.r = Math.max(floor, parent.r * MOON_SIZE * Math.sqrt(PHYSICAL[name].radius / PHYSICAL[sat.parent].radius));
+      const rows = sat.minRows ?? MOON_ROWS_FLOOR + MOON_ROWS_PER_MOON * (PHYSICAL[name].radius / PHYSICAL.moon.radius);
+      m.r = this.rowHeight * rows;
       m.spin = ang;
     }
 
@@ -428,7 +432,7 @@ export class SolarSystem {
     b.y = p.sy;
     b.depth = p.depth;
     // Small planets (Mercury, Mars) are floored so their surfaces have room for detail.
-    const floor = b.name in ORBITS ? MIN_PLANET_ROWS : 0;
+    const floor = b.name in ORBITS ? MIN_PLANET_ROWS : b.name === "moon" ? LUNA_ROWS : 0;
     b.r = this.rowHeight * Math.max(floor, EARTH_ROWS * Math.pow(phys.radius / PHYSICAL.earth.radius, SIZE_EXPONENT));
     b.light = KEY_LIGHT;
     // Spin axes stay fixed in space while the camera turns, tilted by the obliquity.

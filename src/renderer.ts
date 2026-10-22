@@ -13,7 +13,7 @@ import { DRAGON_REACH, EYE_S, Part, SHOULDER, WING_TIP, bodyHalfWidth, dragonHal
 import { clamp, hash3, smoothstep } from "./math";
 import { SolarSystem, type SolarOptions } from "./solar";
 import { DUST_RGB, STAR_RGB, Space } from "./space";
-import { SHARK_NODES, wingReach, type Shark, type SharkKind, type World } from "./world";
+import { SHARK_NODES, posedPhase, wingReach, type Shark, type SharkKind, type World } from "./world";
 
 const ALPHA_LEVELS = 6;
 const FISH_ALPHAS = [0.28, 0.42, 0.58, 0.74, 0.9];
@@ -73,13 +73,10 @@ const NO_STROKE = 255;
 const BONE_GLYPHS = "=%";
 /** Dragons glint in ember colours rather than the sharks' rainbow. */
 const EMBERS = ["#ffb347", "#ff6a3d", "#ffd27a", "#ff8c42"];
-/**
- * Dragon hide, sparse to dense ink, picked by shade alone with no jitter, so the
- * surface reads as one calm skin like the sharks'. Dense glyphs only land in deep shadow.
- */
-const DRAGON_RAMP = ".:-=+*#";
-/** Dragon outlines stay soft: dots only, never quotes or ticks. */
-const DRAGON_EDGE = ".:";
+/** Interior dragon cells that catch an ember glint at any moment; the sharks use about 13%. */
+const DRAGON_SPARKLE = 0.05;
+/** Dragons farther than this (depth) are drawn as simplified silhouettes: no hide texture or glints. */
+const DISTANT = 0.75;
 
 // Sub-cell sample offsets for anti-aliased silhouettes.
 const SUBSAMPLES = [0.25, 0.3, 0.75, 0.3, 0.25, 0.72, 0.75, 0.72];
@@ -288,10 +285,11 @@ const SHAPES: Record<SharkKind, SharkShape> = {
     gills: [0.14, 0.22],
     tint: [1.1, 0.96, 0.76],
   },
-  crimson: dragonShape([1.4, 0.6, 0.5]),
-  emerald: dragonShape([0.6, 1.22, 0.78]),
-  violet: dragonShape([0.95, 0.78, 1.35]),
-  gold: dragonShape([1.32, 1.1, 0.6]),
+  // Hues are half-way to neutral: brightness draws the body, colour only says which dragon.
+  crimson: dragonShape([1.2, 0.8, 0.75]),
+  emerald: dragonShape([0.8, 1.11, 0.89]),
+  violet: dragonShape([0.98, 0.89, 1.18]),
+  gold: dragonShape([1.16, 1.05, 0.8]),
 };
 
 const KINDS = Object.keys(SHAPES) as SharkKind[];
@@ -384,6 +382,8 @@ export class AsciiRenderer {
   private sharkKey = new Uint32Array(0);
   private sharkDepth = new Float32Array(0);
   private sharkKind = new Uint8Array(0);
+  /** Which creature drew each cell, by draw order (1 = farthest); 0 for none. */
+  private sharkOwner = new Uint8Array(0);
   /** Cells darkened by a shark's shadow on the seabed. */
   private sharkShadow = new Uint8Array(0);
   private spine = new Float32Array(SHARK_NODES * 2);
@@ -493,6 +493,7 @@ export class AsciiRenderer {
     this.sharkKey = new Uint32Array(n);
     this.sharkDepth = new Float32Array(n);
     this.sharkKind = new Uint8Array(n);
+    this.sharkOwner = new Uint8Array(n);
     this.sharkS = new Float32Array(n);
     this.sharkStroke = new Uint8Array(n);
     this.sharkShadow = new Uint8Array(n);
@@ -533,6 +534,9 @@ export class AsciiRenderer {
     this.diffuse(dt);
     this.space.step(dt);
     this.solar.step(dt);
+    world.obstacles = this.solar.bodies
+      .filter((b) => b.visible && b.r > this.ch * 3)
+      .map((b) => ({ x: b.x, y: b.y, r: b.r * (b.name === "saturn" ? 2.1 : 1) }));
     this.bodies.rasterize(this.solar, t);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -818,14 +822,17 @@ export class AsciiRenderer {
    * Fully covered cells become solid skin; partial cells become edge glyphs.
    */
   private rasterizeSharks(sharks: Shark[], t: number) {
-    const { sharkFlag, sharkShade, sharkKey, sharkDepth, sharkKind, sharkShadow, spine, arc, cw, ch, cols, rows } = this;
+    const { sharkFlag, sharkShade, sharkKey, sharkDepth, sharkKind, sharkShadow, sharkOwner, spine, arc, cw, ch, cols, rows } = this;
     sharkFlag.fill(0);
     sharkShadow.fill(0);
+    sharkOwner.fill(0);
     this.eyes.length = 0;
 
-    for (const sh of sharks) {
+    for (let order = 0; order < sharks.length; order++) {
+      const sh = sharks[order];
+      const owner = order + 1;
       // Dragons bob with each wingbeat: rising toward the viewer reads, from above, as growing slightly.
-      const L = SHAPES[sh.kind].dragon ? sh.length * (1 + 0.025 * sh.flap * Math.sin(sh.wingPhase - 0.6)) : sh.length;
+      const L = SHAPES[sh.kind].dragon ? sh.length * (1 + 0.025 * sh.flap * Math.sin(posedPhase(sh.wingPhase) - 0.6)) : sh.length;
       const N = SHARK_NODES;
       const n = sh.nodes;
       const swim = clamp(sh.speed / 60, 0.4, 1.4);
@@ -874,9 +881,10 @@ export class AsciiRenderer {
         this.wingRight = reach * (1 - bankW);
         this.wingLeft = reach * (1 + bankW);
         // Each upstroke sweeps the hands back and lifts the wings out of the light.
-        const upstroke = sh.flap * (0.5 + 0.5 * Math.sin(sh.wingPhase));
+        const pose = Math.sin(posedPhase(sh.wingPhase));
+        const upstroke = sh.flap * (0.5 + 0.5 * pose);
         this.sweep = 0.04 + 0.3 * sh.tuck + 0.12 * upstroke;
-        const raised = 0.3 * sh.flap * Math.sin(sh.wingPhase);
+        const raised = 0.3 * sh.flap * pose;
         this.dimRight = raised + Math.max(0, bankW) * 0.4;
         this.dimLeft = raised + Math.max(0, -bankW) * 0.4;
         this.blink = (t + sh.id * 1.3) % 5.2 > 5.0;
@@ -938,6 +946,10 @@ export class AsciiRenderer {
           const coverage = hits / 5;
 
           const i = r * cols + c;
+          const centreSolid = centerHit && coverage >= (this.shape.dragon && (s > 0.55 || flag === FLAG_HORN) ? 0.4 : 0.6);
+          // A nearer creature's soft edge never punches a hole in the body of one behind it.
+          if (!centreSolid && sharkOwner[i] && sharkFlag[i] !== FLAG_EDGE) continue;
+          sharkOwner[i] = owner;
           // Body-anchored key so each glyph rides along with the skin.
           const key = (hash3(Math.round(s * 52), Math.round(v / (cw * 0.9)), sh.id) * 4294967295) >>> 0;
           sharkKey[i] = key;
@@ -948,8 +960,7 @@ export class AsciiRenderer {
 
           // A dragon's tail and spikes go solid at 40% coverage, not 60%: anything about a cell wide
           // would otherwise fall through to loose edge glyphs and read as a dotted stick.
-          const solidAt = this.shape.dragon && (s > 0.55 || flag === FLAG_HORN) ? 0.4 : 0.6;
-          if (centerHit && coverage >= solidAt) {
+          if (centreSolid) {
             sharkFlag[i] = flag;
             const flicker = (hash3(c, r, Math.floor(t * 6)) - 0.5) * 0.06;
             sharkShade[i] = clamp(shade + flicker, 0, 1);
@@ -969,13 +980,29 @@ export class AsciiRenderer {
         // into a dark socket.
         for (const e of this.eyes.slice(-2)) {
           const i = this.cellIndex(e.x, e.y);
-          if (i < 0 || !sharkFlag[i] || sharkFlag[i] === FLAG_EDGE) continue;
+          if (i < 0 || !sharkFlag[i] || sharkFlag[i] === FLAG_EDGE || sharkOwner[i] !== owner) continue;
           sharkFlag[i] = FLAG_EYE;
           sharkShade[i] = 1;
           for (const j of [i - 1, i + 1, i - cols, i + cols]) {
             if (j >= 0 && j < sharkFlag.length && sharkFlag[j] === FLAG_BODY) sharkShade[j] *= 0.55;
           }
         }
+      }
+    }
+
+    // Where a nearer creature overlaps a farther one, the farther one's cells along the seam
+    // sink into shadow, so two dragons read as two shapes rather than one merged mass.
+    for (let i = 0; i < sharkFlag.length; i++) {
+      const o = sharkOwner[i];
+      if (!o || sharkFlag[i] === FLAG_EDGE || sharkFlag[i] === FLAG_EYE) continue;
+      const c = i % cols;
+      if (
+        (c > 0 && sharkOwner[i - 1] > o) ||
+        (c < cols - 1 && sharkOwner[i + 1] > o) ||
+        (i >= cols && sharkOwner[i - cols] > o) ||
+        (i + cols < sharkOwner.length && sharkOwner[i + cols] > o)
+      ) {
+        sharkShade[i] *= 0.3;
       }
     }
   }
@@ -1014,9 +1041,11 @@ export class AsciiRenderer {
       const roll = hash3(key, tick, 7);
 
       if (flag === FLAG_EDGE && shape.dragon) {
-        const g = (52 + shade * 70) * dim;
-        ctx.fillStyle = `rgb(${Math.round(g * tr)},${Math.round(g * tg)},${Math.round(g * tb)})`;
-        ctx.fillText(DRAGON_EDGE[shade >= 0.5 ? 1 : 0], x + cw / 2, y + ch / 2 + 1);
+        // The silhouette's outer ring: no block, a soft glyph bright enough to round off the steps.
+        const set = shade >= 0.5 ? EDGE_HEAVY : EDGE_LIGHT;
+        const g = (95 + shade * 105) * dim;
+        ctx.fillStyle = `rgb(${Math.round(g * tr)},${Math.round(g * tg)},${Math.min(255, Math.round(g * tb + 6))})`;
+        ctx.fillText(set[(key >>> 8) % set.length], x + cw / 2, y + ch / 2 + 1);
         continue;
       }
       if (flag === FLAG_EDGE) {
@@ -1038,7 +1067,7 @@ export class AsciiRenderer {
       }
 
       if (shape.dragon) {
-        this.drawDragonCell(ctx, flag, i, x, y, cw, ch, shade, dim, shape.tint);
+        this.drawDragonCell(ctx, flag, i, x, y, cw, ch, shade, dim, shape.tint, key, t, sharkDepth[i] < DISTANT);
         continue;
       }
 
@@ -1107,10 +1136,12 @@ export class AsciiRenderer {
   }
 
   /**
-   * One dragon cell in three tones of the dragon's own colour: the hide, a lighter
-   * shade for horns, spikes, claws and wing bones, and a darker one for the membrane.
-   * Ink is a dark shade of the block itself, not black, so glyphs add texture without
-   * contrast; the eyes are the only bright accent.
+   * One dragon cell, drawn the way ascii-sharks draws its sharks: a shaded block
+   * with a dense glyph in near-black ink, so the hide reads as text, and a few
+   * cells glinting ember at any moment, re-rolled on a body-anchored key so the
+   * glints ride with the skin and the glyph shapes never flip. Horns, spikes and
+   * claws are a lighter shade of the hide; the wing membrane a darker one, with
+   * pale hatching; the eyes stay the single hottest cell.
    */
   private drawDragonCell(
     ctx: CanvasRenderingContext2D,
@@ -1123,54 +1154,77 @@ export class AsciiRenderer {
     shade: number,
     dim: number,
     [tr, tg, tb]: [number, number, number],
+    key: number,
+    t: number,
+    distant: boolean,
   ) {
-    // Brightest at the head, fading toward the tail but never into mud.
-    const fade = dim * Math.max(0.8, 1.12 - 0.38 * clamp(this.sharkS[i], 0, 1));
-    const hide = (46 + shade * 150) * fade;
-    let level = hide;
-    let k = 1;
-    let ink = 0.55;
-    let glyph: string;
+    const cx = x + cw / 2;
+    const cy = y + ch / 2 + 1;
     if (flag === FLAG_EYE) {
       ctx.fillStyle = `rgb(${Math.round(255 * dim)},${Math.round(168 * dim)},${Math.round(64 * dim)})`;
       ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
       ctx.fillStyle = "#2a1205";
-      ctx.fillText("|", x + cw / 2, y + ch / 2 + 1);
+      ctx.fillText("|", cx, cy);
       return;
-    } else if (flag === FLAG_RIDGE) {
-      level = hide * 1.06;
+    }
+    // Brightest at the head, fading toward the tail but never into mud.
+    const fade = dim * Math.max(0.8, 1.12 - 0.38 * clamp(this.sharkS[i], 0, 1));
+    let level = (46 + shade * 160) * fade;
+    // Bone parts lean pale, the membrane leans dark; both stay in the dragon's own hue.
+    let pale = 0;
+    let glyph: string;
+    let sparkles = !distant;
+    if (flag === FLAG_RIDGE) {
+      // The spine ridge is the brightest stripe on the back.
+      level = (125 + shade * 105) * fade;
       glyph = "^";
     } else if (flag === FLAG_HORN) {
-      level = hide * 1.3;
-      glyph = ":";
+      level = (140 + shade * 90) * fade;
+      pale = 0.45;
+      glyph = HORN_GLYPHS[(key >>> 8) % HORN_GLYPHS.length];
+      sparkles = false;
     } else if (flag === FLAG_WING) {
-      level = (36 + shade * 110) * fade;
-      k = 0.82;
-      glyph = ".";
-      ink = 0.62;
+      level = (34 + shade * 110) * fade * 0.85;
+      // Sparse hatching across the membrane; most cells carry only a dot.
+      glyph = (key >>> 9) % 3 === 0 ? "-" : ".";
+      sparkles = false;
     } else if (flag === FLAG_BONE) {
-      level = (36 + shade * 110) * fade * 1.25;
-      k = 0.9;
+      level = (85 + shade * 115) * fade;
+      pale = 0.3;
       const stroke = this.sharkStroke[i];
-      glyph = stroke === NO_STROKE ? "-" : STROKE_GLYPHS[stroke];
-      ink = 0.5;
+      glyph = stroke === NO_STROKE ? "=" : STROKE_GLYPHS[stroke];
+      sparkles = false;
     } else if (flag === FLAG_JAW) {
-      level = hide * 0.85;
+      level *= 0.8;
       glyph = "v";
-      ink = 1.35;
+      sparkles = false;
     } else if (flag === FLAG_MARK) {
-      level = hide * 0.55;
+      level *= 0.45;
       glyph = ".";
+      sparkles = false;
+    } else if (distant) {
+      // Far dragons are silhouettes with an eye: texture would only add noise at that size.
+      glyph = ":";
     } else {
-      const idx = Math.floor(Math.pow(1 - shade, 1.6) * DRAGON_RAMP.length);
-      glyph = DRAGON_RAMP[clamp(idx, 0, DRAGON_RAMP.length - 1)];
+      // The sharks' skin ramp, dense in shadow, with a little body-anchored jitter.
+      const jitter = ((key >>> 4) % 3) - 1;
+      glyph = SKIN_RAMP[clamp(Math.floor((1 - shade) * (SKIN_RAMP.length - 0.01)) + jitter, 0, SKIN_RAMP.length - 1)];
     }
+    const mix = (v: number) => v + (1 - v) * pale;
     const rgb = (l: number) =>
-      `rgb(${Math.min(255, Math.round(l * tr * k))},${Math.min(255, Math.round(l * tg * k))},${Math.min(255, Math.round(l * tb * k + 4))})`;
+      `rgb(${Math.min(255, Math.round(l * mix(tr)))},${Math.min(255, Math.round(l * mix(tg)))},${Math.min(255, Math.round(l * mix(tb) + 4))})`;
     ctx.fillStyle = rgb(level);
     ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
-    ctx.fillStyle = rgb(level * ink);
-    ctx.fillText(glyph, x + cw / 2, y + ch / 2 + 1);
+
+    let ink: string;
+    const tick = Math.floor(t * 1.2 + (key % 997) / 97);
+    const roll = sparkles ? hash3(key, tick, 7) : 1;
+    if (roll < DRAGON_SPARKLE * 0.75) ink = EMBERS[key % EMBERS.length];
+    else if (roll < DRAGON_SPARKLE) ink = "#fff4e0";
+    else if (flag === FLAG_JAW || level < 70) ink = rgb(Math.max(level * 2.4, 120)); // pale ink on dark cells
+    else ink = shade > 0.55 ? "#0e0f13" : "#1b1d24";
+    ctx.fillStyle = ink;
+    ctx.fillText(glyph, cx, cy);
   }
 
   // ── fish, dots, heat ────────────────────────────────────────────────
