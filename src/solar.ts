@@ -150,7 +150,14 @@ const MOON_DISTANCE = 3.8;
 /** Itinerary, Sun outward; the camera walks it there and back. */
 const STOPS: Stop[] = ["earth", "mars", "belt", "jupiter", "saturn", "uranus", "neptune"];
 const DWELL: [number, number] = [300, 600];
-const TRAVEL = 45;
+/**
+ * Travel between stops takes time in proportion to the distance flown (px of
+ * camera path per second), within these bounds, so a short hop doesn't crawl
+ * through empty space and a long one doesn't whip past everything.
+ */
+const TRAVEL_SPEED = 240;
+const TRAVEL_MIN = 15;
+const TRAVEL_MAX = 45;
 
 const J2000 = Date.UTC(2000, 0, 1, 12);
 const DEG = Math.PI / 180;
@@ -242,8 +249,11 @@ export class SolarSystem {
   private direction = 1;
   private dwellLeft: number;
   private travel = 0;
+  private travelTime = 1;
   private fromR = 0;
   private fromAngle = 0;
+  /** The target's angle, unwrapped to stay continuous with fromAngle while it moves. */
+  private toAngle = 0;
 
   constructor(options: SolarOptions = {}) {
     this.days = (Date.now() - J2000) / 86400000;
@@ -330,15 +340,18 @@ export class SolarSystem {
   private moveCamera(dt: number) {
     if (this.travel > 0) {
       this.travel = Math.max(0, this.travel - dt);
-      const k = smoothstep(0, 1, 1 - this.travel / TRAVEL);
+      const k = smoothstep(0, 1, 1 - this.travel / this.travelTime);
       const to = this.stopPose(this.stop);
+      // Follow the target in small steps: measuring the whole way each frame would flip
+      // to the other way round the Sun whenever the gap crossed 180°, and the view would jump.
+      this.toAngle += angleDiff(this.toAngle, to.angle);
       this.camR = this.fromR + (to.r - this.fromR) * k;
-      this.camAngle = this.fromAngle + angleDiff(this.fromAngle, to.angle) * k;
+      this.camAngle = this.fromAngle + (this.toAngle - this.fromAngle) * k;
       return;
     }
     const pose = this.stopPose(this.stop);
     this.camR = pose.r;
-    this.camAngle = pose.angle;
+    this.camAngle = Math.atan2(Math.sin(pose.angle), Math.cos(pose.angle));
     if (this.hold) return;
     this.dwellLeft -= dt;
     if (this.dwellLeft > 0) return;
@@ -347,7 +360,11 @@ export class SolarSystem {
     this.fromR = this.camR;
     this.fromAngle = this.camAngle;
     this.stop += this.direction;
-    this.travel = TRAVEL;
+    const to = this.stopPose(this.stop);
+    this.toAngle = this.fromAngle + angleDiff(this.fromAngle, to.angle);
+    const path = Math.hypot(to.r - this.fromR, ((to.r + this.fromR) / 2) * (this.toAngle - this.fromAngle));
+    this.travelTime = clamp(path / TRAVEL_SPEED, TRAVEL_MIN, TRAVEL_MAX);
+    this.travel = this.travelTime;
     this.dwellLeft = this.nextDwell();
   }
 
