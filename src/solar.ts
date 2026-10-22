@@ -3,8 +3,8 @@
  * scene opens on today's actual configuration), the Moon, the asteroid belt,
  * and a camera that drifts from one region to the next.
  *
- * Positions keep their true angles, but distance from the Sun is drawn on a
- * log scale and sizes on a compressed power scale; at true scale every planet
+ * Positions keep their true angles, but orbits are spaced evenly by order from
+ * the Sun and sizes are on a compressed power scale; at true scale every planet
  * would be smaller than one cell. The camera looks down at the ecliptic from
  * VIEW_ELEVATION above it, so orbits read as flattened ellipses.
  *
@@ -127,8 +127,14 @@ const KEY_LIGHT: [number, number, number] = (() => {
   return [x / len, y / len, z / len];
 })();
 
-/** Log-scale anchor: distances well under this compress least. */
-const LOG_ANCHOR_AU = 0.4;
+/**
+ * Orbit spacing is by order, not distance: each planet (and the belt's middle)
+ * gets the next evenly spaced ring, so neighbours never crowd. Distances in
+ * between are interpolated in log AU, which keeps eccentric orbits and the belt smooth.
+ */
+const SLOTS_AU = [0.387, 0.723, 1, 1.524, 2.7, 5.2, 9.54, 19.19, 30.07];
+/** Gap between neighbouring rings, as a fraction of the viewport's long side. */
+const SLOT_GAP = 0.55;
 /** Planet radius in cell rows for an Earth-sized body, and how hard sizes are compressed. */
 const EARTH_ROWS = 4.6;
 const MIN_PLANET_ROWS = 4.2;
@@ -212,7 +218,7 @@ export class SolarSystem {
   /** Sun position on screen (usually off the left edge). */
   sunX = 0;
   sunY = 0;
-  /** Log-scale factor in px, from the viewport. */
+  /** Gap between neighbouring orbit rings in px, from the viewport. */
   scale = 1;
 
   private days: number;
@@ -224,7 +230,7 @@ export class SolarSystem {
   private height = 0;
   private rowHeight = 18;
 
-  // Camera: the point at screen centre is at radius camR (px, log scale), angle camAngle.
+  // Camera: the point at screen centre is at radius camR (px, orbit scale), angle camAngle.
   private camR = 0;
   private camAngle = 0;
   private stop: number;
@@ -274,7 +280,7 @@ export class SolarSystem {
     this.width = width;
     this.height = height;
     this.rowHeight = rowHeight;
-    this.scale = 0.62 * Math.max(width, height);
+    this.scale = SLOT_GAP * Math.max(width, height);
     const target = this.stopPose(this.stop);
     if (this.camR === 0) {
       this.camR = target.r;
@@ -283,9 +289,14 @@ export class SolarSystem {
     this.place();
   }
 
-  /** Radius on screen for a heliocentric distance in AU. */
-  logRadius(au: number) {
-    return this.scale * Math.log(1 + au / LOG_ANCHOR_AU);
+  /** Radius on screen for a heliocentric distance in AU: ring k sits at k gaps, Mercury at 1. */
+  orbitRadius(au: number) {
+    if (au <= SLOTS_AU[0]) return (this.scale * au) / SLOTS_AU[0];
+    let i = 1;
+    while (i < SLOTS_AU.length - 1 && au > SLOTS_AU[i]) i++;
+    const a = Math.log(SLOTS_AU[i - 1]);
+    const b = Math.log(SLOTS_AU[i]);
+    return this.scale * (i + (Math.log(au) - a) / (b - a));
   }
 
   step(dt: number) {
@@ -305,10 +316,10 @@ export class SolarSystem {
     if (s === "belt") {
       // Ride along with the belt's middle at its own orbital rate.
       const mid = (BELT_INNER + BELT_OUTER) / 2;
-      return { r: this.logRadius(mid), angle: (TAU * this.days) / (365.256 * Math.pow(mid, 1.5)) + 1.3 };
+      return { r: this.orbitRadius(mid), angle: (TAU * this.days) / (365.256 * Math.pow(mid, 1.5)) + 1.3 };
     }
     const h = heliocentric(ORBITS[s], this.days);
-    return { r: this.logRadius(h.r), angle: h.theta };
+    return { r: this.orbitRadius(h.r), angle: h.theta };
   }
 
   private moveCamera(dt: number) {
@@ -346,7 +357,7 @@ export class SolarSystem {
 
   /** Screen position of a belt asteroid. */
   asteroidScreen(a: Asteroid) {
-    const r = this.logRadius(a.a);
+    const r = this.orbitRadius(a.a);
     const ang = a.angle - this.camAngle;
     return this.project(r * Math.cos(ang), r * Math.sin(ang), a.lift * this.rowHeight);
   }
@@ -360,7 +371,7 @@ export class SolarSystem {
     for (const b of this.bodies) {
       if (!(b.name in ORBITS)) continue;
       const h = heliocentric(ORBITS[b.name as PlanetName], this.days);
-      const r = this.logRadius(h.r);
+      const r = this.orbitRadius(h.r);
       const ang = h.theta - this.camAngle;
       this.setBody(b, r * Math.cos(ang), r * Math.sin(ang), 0);
     }
@@ -434,6 +445,6 @@ export class SolarSystem {
 
   /** Brightness of the Sun's glow at the current stop: strongest near Earth, faint by Neptune. */
   sunGlow() {
-    return clamp(1.25 * (this.logRadius(1) / Math.max(this.camR, 1)), 0.15, 1);
+    return clamp(1.25 * (this.orbitRadius(1) / Math.max(this.camR, 1)), 0.15, 1);
   }
 }

@@ -32,7 +32,9 @@ check its outline reads.
   left, so each shows a full disc with no night side or phases. Saturn's axis
   is fixed relative to the viewer so its rings always show open; its real axis
   leaves them near edge-on for years at a time, as they are now.
-- Scaled for the screen: distance from the Sun is logarithmic, sizes are
+- Scaled for the screen: orbits are spaced evenly by order from the Sun
+  (Mercury, Venus, Earth, Mars, the belt, Jupiter and so on, each one ring
+  further out), so neighbours never crowd even when they line up; sizes are
   compressed, moons sit much closer to their planets than they really do,
   spin is slowed 30× and other planets' moons orbit 20× slower, so nothing
   flickers or races.

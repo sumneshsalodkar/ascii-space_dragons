@@ -168,21 +168,21 @@ export function sampleDragonBody(s: number, a: number, L: number, cell: number, 
       out.part = Part.Jaw;
       out.shade = 0.5;
     } else if (s > 0.135 && s < 0.9 && across < Math.max(0.24, (0.55 * cell) / w)) {
-      // One continuous ridge down the spine, like a shark's dorsal stripe, fading toward the tail.
+      // One continuous ridge down the spine, a little lighter than the hide around it.
       out.part = Part.Ridge;
-      out.shade = 0.95 - 0.3 * smoothstep(0.5, 0.9, s);
+      out.shade = Math.min(1, out.shade + 0.12 * (1 - smoothstep(0.5, 0.9, s)));
     } else if (s > 0.6 && s < 0.95 && (u / (2.2 * cell)) % 1 < 0.35) {
       // Faint bands across the tail, so it reads as a limb rather than a stick.
-      out.shade *= 0.72;
+      out.shade *= 0.88;
     }
     return true;
   }
   if (s > 0.6 && s < 0.93) {
-    // Spikes along the tail's edges, every couple of cells, shrinking toward the tip.
-    const period = Math.max(0.05 * L, 2.2 * cell);
+    // Spikes along the tail's edges, every few cells, shrinking toward the tip.
+    const period = Math.max(0.08 * L, 3.6 * cell);
     const f = (u % period) / period;
     const len = Math.max(0.022 * L, 1.1 * cell) * (1 - 0.5 * (s - 0.6) / 0.33);
-    if (f < 0.6 && a > w && a < w + len * (1 - Math.abs(f - 0.3) / 0.3)) {
+    if (f < 0.4 && a > w && a < w + len * (1 - Math.abs(f - 0.2) / 0.2)) {
       out.part = Part.Spike;
       out.shade = 0.8;
       return true;

@@ -73,6 +73,13 @@ const NO_STROKE = 255;
 const BONE_GLYPHS = "=%";
 /** Dragons glint in ember colours rather than the sharks' rainbow. */
 const EMBERS = ["#ffb347", "#ff6a3d", "#ffd27a", "#ff8c42"];
+/**
+ * Dragon hide, sparse to dense ink, picked by shade alone with no jitter, so the
+ * surface reads as one calm skin like the sharks'. Dense glyphs only land in deep shadow.
+ */
+const DRAGON_RAMP = ".:-=+*#";
+/** Dragon outlines stay soft: dots only, never quotes or ticks. */
+const DRAGON_EDGE = ".:";
 
 // Sub-cell sample offsets for anti-aliased silhouettes.
 const SUBSAMPLES = [0.25, 0.3, 0.75, 0.3, 0.25, 0.72, 0.75, 0.72];
@@ -1006,6 +1013,12 @@ export class AsciiRenderer {
       const tick = Math.floor(t * 2.4 + (key % 997) / 97);
       const roll = hash3(key, tick, 7);
 
+      if (flag === FLAG_EDGE && shape.dragon) {
+        const g = (52 + shade * 70) * dim;
+        ctx.fillStyle = `rgb(${Math.round(g * tr)},${Math.round(g * tg)},${Math.round(g * tb)})`;
+        ctx.fillText(DRAGON_EDGE[shade >= 0.5 ? 1 : 0], x + cw / 2, y + ch / 2 + 1);
+        continue;
+      }
       if (flag === FLAG_EDGE) {
         // Soft, anti-aliased silhouette: no block, just a light glyph.
         const set = shade >= 0.5 ? EDGE_HEAVY : EDGE_LIGHT;
@@ -1021,6 +1034,11 @@ export class AsciiRenderer {
       if (SILHOUETTE && shape.dragon) {
         ctx.fillStyle = "#d8d8d8";
         ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
+        continue;
+      }
+
+      if (shape.dragon) {
+        this.drawDragonCell(ctx, flag, i, x, y, cw, ch, shade, dim, shape.tint);
         continue;
       }
 
@@ -1086,6 +1104,73 @@ export class AsciiRenderer {
       ctx.fillStyle = color;
       ctx.fillText(glyph, x + cw / 2, y + ch / 2 + 1);
     }
+  }
+
+  /**
+   * One dragon cell in three tones of the dragon's own colour: the hide, a lighter
+   * shade for horns, spikes, claws and wing bones, and a darker one for the membrane.
+   * Ink is a dark shade of the block itself, not black, so glyphs add texture without
+   * contrast; the eyes are the only bright accent.
+   */
+  private drawDragonCell(
+    ctx: CanvasRenderingContext2D,
+    flag: number,
+    i: number,
+    x: number,
+    y: number,
+    cw: number,
+    ch: number,
+    shade: number,
+    dim: number,
+    [tr, tg, tb]: [number, number, number],
+  ) {
+    // Brightest at the head, fading toward the tail but never into mud.
+    const fade = dim * Math.max(0.8, 1.12 - 0.38 * clamp(this.sharkS[i], 0, 1));
+    const hide = (46 + shade * 150) * fade;
+    let level = hide;
+    let k = 1;
+    let ink = 0.55;
+    let glyph: string;
+    if (flag === FLAG_EYE) {
+      ctx.fillStyle = `rgb(${Math.round(255 * dim)},${Math.round(168 * dim)},${Math.round(64 * dim)})`;
+      ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
+      ctx.fillStyle = "#2a1205";
+      ctx.fillText("|", x + cw / 2, y + ch / 2 + 1);
+      return;
+    } else if (flag === FLAG_RIDGE) {
+      level = hide * 1.06;
+      glyph = "^";
+    } else if (flag === FLAG_HORN) {
+      level = hide * 1.3;
+      glyph = ":";
+    } else if (flag === FLAG_WING) {
+      level = (36 + shade * 110) * fade;
+      k = 0.82;
+      glyph = ".";
+      ink = 0.62;
+    } else if (flag === FLAG_BONE) {
+      level = (36 + shade * 110) * fade * 1.25;
+      k = 0.9;
+      const stroke = this.sharkStroke[i];
+      glyph = stroke === NO_STROKE ? "-" : STROKE_GLYPHS[stroke];
+      ink = 0.5;
+    } else if (flag === FLAG_JAW) {
+      level = hide * 0.85;
+      glyph = "v";
+      ink = 1.35;
+    } else if (flag === FLAG_MARK) {
+      level = hide * 0.55;
+      glyph = ".";
+    } else {
+      const idx = Math.floor(Math.pow(1 - shade, 1.6) * DRAGON_RAMP.length);
+      glyph = DRAGON_RAMP[clamp(idx, 0, DRAGON_RAMP.length - 1)];
+    }
+    const rgb = (l: number) =>
+      `rgb(${Math.min(255, Math.round(l * tr * k))},${Math.min(255, Math.round(l * tg * k))},${Math.min(255, Math.round(l * tb * k + 4))})`;
+    ctx.fillStyle = rgb(level);
+    ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
+    ctx.fillStyle = rgb(level * ink);
+    ctx.fillText(glyph, x + cw / 2, y + ch / 2 + 1);
   }
 
   // ── fish, dots, heat ────────────────────────────────────────────────
