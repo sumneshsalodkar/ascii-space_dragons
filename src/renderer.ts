@@ -9,11 +9,11 @@
  *      shaded by the light, dense glyphs, and shimmering accent colours
  */
 import { BodyLayer } from "./bodies";
-import { DRAGON_REACH, Part, dragonHalfWidth, sampleDragon, wingReach, type DragonHit } from "./dragon";
+import { DRAGON_REACH, Part, SHOULDER, WING_TIP, dragonHalfWidth, dragonSway, sampleDragonBody, sampleWing, type DragonHit } from "./dragon";
 import { clamp, hash3, smoothstep } from "./math";
 import { SolarSystem, type SolarOptions } from "./solar";
 import { DUST_RGB, STAR_RGB, Space } from "./space";
-import { SHARK_NODES, type Shark, type SharkKind, type World } from "./world";
+import { SHARK_NODES, wingReach, type Shark, type SharkKind, type World } from "./world";
 
 const ALPHA_LEVELS = 6;
 const FISH_ALPHAS = [0.28, 0.42, 0.58, 0.74, 0.9];
@@ -58,6 +58,9 @@ const FLAG_WING = 8;
 const FLAG_BONE = 9;
 const WING_GLYPHS = ":;:";
 const HORN_GLYPHS = "^'";
+/** Bone strokes by direction on screen: horizontal, falling, vertical, rising (y down). After ascii-birds. */
+const STROKE_GLYPHS = ["-", "\\", "|", "/"];
+const NO_STROKE = 255;
 const BONE_GLYPHS = "=%";
 /** Dragons glint in ember colours rather than the sharks' rainbow. */
 const EMBERS = ["#ffb347", "#ff6a3d", "#ffd27a", "#ff8c42"];
@@ -287,7 +290,20 @@ const DRAGON_FLAGS: Record<Part, number> = {
   [Part.Wing]: FLAG_WING,
   [Part.Bone]: FLAG_BONE,
   [Part.Leg]: FLAG_FIN,
+  [Part.Scale]: FLAG_MARK,
 };
+
+/** A dragon's shoulders on the sim spine (no body wave), and its heading there. */
+function shoulderFrame(sh: Shark) {
+  const n = sh.nodes;
+  const k = Math.round(SHOULDER * (SHARK_NODES - 1));
+  let hx = n[(k - 1) * 2] - n[(k + 1) * 2];
+  let hy = n[(k - 1) * 2 + 1] - n[(k + 1) * 2 + 1];
+  const len = Math.hypot(hx, hy) || 1;
+  hx /= len;
+  hy /= len;
+  return { x: n[k * 2], y: n[k * 2 + 1], hx, hy };
+}
 
 function inTriangle(
   px: number, py: number,
@@ -358,9 +374,24 @@ export class AsciiRenderer {
   private sharkId = 0;
   private finTipLeft = 0;
   private finTipRight = 0;
+  // The current dragon's shoulder frame and wing pose.
+  private shX = 0;
+  private shY = 0;
+  private hx = 1;
+  private hy = 0;
   private wingLeft = 1;
   private wingRight = 1;
-  private dragonHit: DragonHit = { part: Part.None, shade: 0 };
+  private sweep = 0;
+  private dimLeft = 0;
+  private dimRight = 0;
+  private blink = false;
+  private dragonHit: DragonHit = { part: Part.None, shade: 0, back: 0, out: 0 };
+  private hitStroke = NO_STROKE;
+  /** Per cell: position along the body (dragons fade head → tail) and bone stroke. */
+  private sharkS = new Float32Array(0);
+  private sharkStroke = new Uint8Array(0);
+  /** Dragon eyes this frame, for their glow. */
+  private eyes: { x: number; y: number; r: number }[] = [];
   // Scratch outputs of sampleShark(), to avoid allocating per sample.
   private hitFlag = 0;
   private hitShade = 0;
@@ -443,6 +474,8 @@ export class AsciiRenderer {
     this.sharkKey = new Uint32Array(n);
     this.sharkDepth = new Float32Array(n);
     this.sharkKind = new Uint8Array(n);
+    this.sharkS = new Float32Array(n);
+    this.sharkStroke = new Uint8Array(n);
     this.sharkShadow = new Uint8Array(n);
     this.fishStamp = new Uint32Array(n);
 
@@ -504,6 +537,7 @@ export class AsciiRenderer {
     this.drawHeat();
     this.drawFish();
     this.drawSharks(t);
+    this.drawEyeGlow();
   }
 
   // ── simulation → field ──────────────────────────────────────────────
@@ -553,6 +587,17 @@ export class AsciiRenderer {
       for (let k = SHARK_NODES - 6; k < SHARK_NODES; k++) {
         const i = this.cellIndex(sh.nodes[k * 2], sh.nodes[k * 2 + 1]);
         if (i >= 0) energy[i] = Math.min(1.6, energy[i] + 0.05 + sh.speed * 0.0012);
+      }
+      if (!SHAPES[sh.kind].dragon) continue;
+      // Wingtip trails: each tip stirs the dust, more so while flapping (after ascii-birds).
+      const f = shoulderFrame(sh);
+      const reach = wingReach(sh);
+      const back = WING_TIP[0] * sh.length;
+      const out = WING_TIP[1] * sh.length * reach;
+      const amount = 0.07 + sh.speed * 0.0012 + sh.flap * 0.05;
+      for (const side of [-1, 1]) {
+        const i = this.cellIndex(f.x - f.hx * back - f.hy * out * side, f.y - f.hy * back + f.hx * out * side);
+        if (i >= 0) energy[i] = Math.min(1.6, energy[i] + amount);
       }
     }
     if (world.pointer.active) {
@@ -625,10 +670,30 @@ export class AsciiRenderer {
     this.hitV = a * bestSign;
 
     if (shape.dragon) {
+      const hit = this.dragonHit;
+      this.hitStroke = NO_STROKE;
       const facing = bestNx * -0.6 + bestNy * -0.8;
-      if (!sampleDragon(s, a, L, bestSign > 0 ? this.wingRight : this.wingLeft, facing, this.dragonHit)) return false;
-      this.hitFlag = DRAGON_FLAGS[this.dragonHit.part];
-      this.hitShade = this.dragonHit.shade;
+      if (!sampleDragonBody(s, a, bestSign, L, facing, this.blink, hit)) {
+        // Wings hang on the rigid shoulder frame, not the swaying spine.
+        const dx = px - this.shX;
+        const dy = py - this.shY;
+        const back = -(dx * this.hx + dy * this.hy);
+        const lat = -dx * this.hy + dy * this.hx;
+        const right = lat > 0;
+        const reach = right ? this.wingRight : this.wingLeft;
+        if (!sampleWing(back, Math.abs(lat), L, reach, this.sweep, right ? this.dimRight : this.dimLeft, hit)) return false;
+        this.hitS = SHOULDER + back / L;
+        this.hitV = lat;
+        if (hit.part === Part.Bone) {
+          const side = right ? 1 : -1;
+          const vx = -hit.back * this.hx - hit.out * side * this.hy;
+          const vy = -hit.back * this.hy + hit.out * side * this.hx;
+          const angle = ((Math.atan2(vy, vx) % Math.PI) + Math.PI) % Math.PI;
+          this.hitStroke = Math.round(angle / (Math.PI / 4)) % 4;
+        }
+      }
+      this.hitFlag = DRAGON_FLAGS[hit.part];
+      this.hitShade = hit.shade;
       return true;
     }
 
@@ -736,9 +801,11 @@ export class AsciiRenderer {
     const { sharkFlag, sharkShade, sharkKey, sharkDepth, sharkKind, sharkShadow, spine, arc, cw, ch, cols, rows } = this;
     sharkFlag.fill(0);
     sharkShadow.fill(0);
+    this.eyes.length = 0;
 
     for (const sh of sharks) {
-      const L = sh.length;
+      // Dragons bob with each wingbeat: rising toward the viewer reads, from above, as growing slightly.
+      const L = SHAPES[sh.kind].dragon ? sh.length * (1 + 0.025 * sh.flap * Math.sin(sh.wingPhase - 0.6)) : sh.length;
       const N = SHARK_NODES;
       const n = sh.nodes;
       const swim = clamp(sh.speed / 60, 0.4, 1.4);
@@ -756,7 +823,7 @@ export class AsciiRenderer {
         const tl = Math.hypot(tx, ty) || 1;
         tx /= tl;
         ty /= tl;
-        const amp = L * 0.05 * (0.1 + 0.9 * Math.pow(s, 1.8)) * swim;
+        const amp = L * 0.05 * (this.shape.dragon ? dragonSway(s) : 0.1 + 0.9 * Math.pow(s, 1.8)) * swim;
         const off = amp * Math.sin(sh.phase - s * 5.2);
         spine[k * 2] = n[k * 2] - ty * off;
         spine[k * 2 + 1] = n[k * 2 + 1] + tx * off;
@@ -776,8 +843,39 @@ export class AsciiRenderer {
       this.finTipRight = L * reachFin * flex * (1 - bank);
       this.finTipLeft = L * reachFin * flex * (1 + bank);
       if (this.shape.dragon) {
-        this.wingRight = wingReach(t, sh.id * 1.7, sh.turn, 1);
-        this.wingLeft = wingReach(t, sh.id * 1.7, sh.turn, -1);
+        const f = shoulderFrame(sh);
+        this.shX = f.x;
+        this.shY = f.y;
+        this.hx = f.hx;
+        this.hy = f.hy;
+        // Bank into turns: the inside wing shortens and darkens (after ascii-birds and ascii-animation).
+        const reach = wingReach(sh);
+        const bankW = clamp(sh.turn * 0.35, -0.3, 0.3);
+        this.wingRight = reach * (1 - bankW);
+        this.wingLeft = reach * (1 + bankW);
+        // Each upstroke sweeps the hands back and lifts the wings out of the light.
+        const upstroke = sh.flap * (0.5 + 0.5 * Math.sin(sh.wingPhase));
+        this.sweep = 0.04 + 0.3 * sh.tuck + 0.12 * upstroke;
+        const raised = 0.3 * sh.flap * Math.sin(sh.wingPhase);
+        this.dimRight = raised + Math.max(0, bankW) * 0.4;
+        this.dimLeft = raised + Math.max(0, -bankW) * 0.4;
+        this.blink = (t + sh.id * 1.3) % 5.2 > 5.0;
+        if (!this.blink) {
+          // Both eyes, on the swaying spine, for their glow.
+          const k = 0.062 * (N - 1);
+          const k0 = Math.floor(k);
+          const fr = k - k0;
+          const ex = spine[k0 * 2] + (spine[(k0 + 1) * 2] - spine[k0 * 2]) * fr;
+          const ey = spine[k0 * 2 + 1] + (spine[(k0 + 1) * 2 + 1] - spine[k0 * 2 + 1]) * fr;
+          let tx = spine[k0 * 2] - spine[(k0 + 1) * 2];
+          let ty = spine[k0 * 2 + 1] - spine[(k0 + 1) * 2 + 1];
+          const tl = Math.hypot(tx, ty) || 1;
+          tx /= tl;
+          ty /= tl;
+          const off = dragonHalfWidth(0.062) * L * 0.65;
+          const r = Math.max(cw, ch) * 1.4 * sh.depth;
+          this.eyes.push({ x: ex - ty * off, y: ey + tx * off, r }, { x: ex + ty * off, y: ey - tx * off, r });
+        }
       }
 
       let minX = Infinity;
@@ -825,6 +923,8 @@ export class AsciiRenderer {
           sharkKey[i] = key;
           sharkDepth[i] = sh.depth;
           sharkKind[i] = kindIndex;
+          this.sharkS[i] = s;
+          this.sharkStroke[i] = this.hitStroke;
 
           if (centerHit && coverage >= 0.6) {
             sharkFlag[i] = flag;
@@ -839,6 +939,18 @@ export class AsciiRenderer {
           }
         }
       }
+    }
+  }
+
+  /** A soft ember glow around each open dragon eye (after pretext-playground). */
+  private drawEyeGlow() {
+    const { ctx } = this;
+    for (const e of this.eyes) {
+      const g = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, e.r);
+      g.addColorStop(0, "rgba(255,150,60,0.22)");
+      g.addColorStop(1, "rgba(255,120,40,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(e.x - e.r, e.y - e.r, e.r * 2, e.r * 2);
     }
   }
 
@@ -899,7 +1011,8 @@ export class AsciiRenderer {
         glyph = WING_GLYPHS[(key >>> 8) % WING_GLYPHS.length];
       } else if (flag === FLAG_BONE) {
         level = 70 + shade * 110;
-        glyph = BONE_GLYPHS[(key >>> 8) % BONE_GLYPHS.length];
+        const stroke = this.sharkStroke[i];
+        glyph = stroke === NO_STROKE ? BONE_GLYPHS[(key >>> 8) % BONE_GLYPHS.length] : STROKE_GLYPHS[stroke];
       } else if (flag === FLAG_EYE) {
         level = 12;
         glyph = "o";
@@ -915,6 +1028,8 @@ export class AsciiRenderer {
         glyph = SKIN_RAMP[clamp(Math.floor((1 - shade) * 8.99) + jitter, 0, SKIN_RAMP.length - 1)];
       }
       level *= dim;
+      // Dragons are brightest at the head and fade toward the tail.
+      if (shape.dragon) level *= 1.12 - 0.38 * clamp(this.sharkS[i], 0, 1);
       // Tinted per species; the classic tint is a cool blue-grey, like a back seen through deep water.
       // Horns are bone-coloured whatever the hide; wing membranes a darker, warmer shade of it.
       const [kr, kg, kb] = flag === FLAG_HORN ? [1.05, 1.0, 0.86] : flag === FLAG_WING ? [tr * 0.9, tg * 0.82, tb * 0.82] : [tr, tg, tb];

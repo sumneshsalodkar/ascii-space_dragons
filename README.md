@@ -41,9 +41,19 @@ hides the sharks.
 Planet shading and see-through rings follow
 [cosmos.js](https://github.com/mattsaund/cosmos.js) by Matthew Saunders (MIT).
 Directional edge glyphs and the warm/cool rim follow
-[ASCII Forge](https://github.com/mokn/ascii-forge) (MIT). Dragon wing motion
-(glides broken by bursts of wingbeats, the inside wing tucking in turns)
-follows [agent-petrel](https://github.com/zuomeizuoyang/agent-petrel) (MIT).
+[ASCII Forge](https://github.com/mokn/ascii-forge) (MIT). Dragon wing timing
+first followed [agent-petrel](https://github.com/zuomeizuoyang/agent-petrel)
+(MIT).
+
+These have no license and are used here for personal use only, like the
+engine itself: the rigid shoulder frame, wingbeat reach, upstroke sweep,
+banking and wingtip trails follow
+[ascii-birds](https://github.com/FP2003/ascii-birds); the oversized head and
+the far/inside wing shading follow
+[ascii-animation](https://github.com/kim-wing/ascii-animation); the eye glow
+and blink follow [pretext-playground](https://github.com/jsnjfz/pretext-playground);
+the offset rows of scales follow
+[LongXingDaDa](https://github.com/bloomingbridges/LongXingDaDa).
 
 ## Source and license
 

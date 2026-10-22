@@ -71,7 +71,25 @@ export interface Shark {
   retargetAt: number;
   /** 0 far / dim → 1 near / bright. */
   depth: number;
+  /** Dragons: wingbeat phase. */
+  wingPhase: number;
+  /** Dragons: 0 gliding → 1 flapping hard. */
+  flap: number;
+  /** Dragons: 0 wings spread → 1 folded into a dive. */
+  tuck: number;
 }
+
+/**
+ * How much of a dragon's wing reach shows right now: each beat shortens it
+ * (the wing rises out of view) and folding shortens it further. After
+ * ascii-birds by FP2003.
+ */
+export function wingReach(sh: Shark) {
+  return (1 - 0.62 * sh.tuck) * (1 - 0.5 * sh.flap * (0.5 + 0.5 * Math.sin(sh.wingPhase)));
+}
+
+/** Share of time a dragon spends in bursts of wingbeats rather than gliding. */
+const FLAPPING = 0.35;
 
 export interface WorldEvent {
   kind: "eat" | "splash";
@@ -172,6 +190,9 @@ export class World {
         target: null,
         retargetAt: 0,
         depth: size,
+        wingPhase: rand(0, TAU),
+        flap: 0,
+        tuck: 0,
       });
     }
     // Smaller (farther) sharks draw first so the big one swims over them.
@@ -559,6 +580,13 @@ export class World {
       const targetSpeed = hunting ? cruise * (1.45 + closing * 1.5) : cruise;
       sh.speed += (targetSpeed - sh.speed) * Math.min(1, dt * 1.1);
       sh.phase += dt * (2 + sh.speed / 24);
+
+      // Wings: glide with the odd burst of beats on each dragon's own timer, and beat
+      // through hard turns; bigger dragons beat more slowly.
+      const burst = Math.sin(time * 0.45 + sh.id * 2.1) > 1 - 2 * FLAPPING;
+      const flapTarget = burst || Math.abs(sh.turn) > 0.8 ? 0.9 : 0;
+      sh.flap += (flapTarget - sh.flap) * Math.min(1, dt * 2.5);
+      sh.wingPhase += dt * (3 + 900 / (L + 60)) * (0.25 + sh.flap);
 
       nodes[0] += Math.cos(sh.heading) * sh.speed * dt;
       nodes[1] += Math.sin(sh.heading) * sh.speed * dt;
