@@ -58,6 +58,8 @@ const CRATERS: Partial<Record<BodyName, Feature[]>> = {
   deimos: scatter(27, 7, 0.12, 0.2),
 };
 const MOON_MARIA = scatter(30, 7, 0.28, 0.32);
+/** Direction of Stickney on Phobos, in its own frame. */
+const STICKNEY: [number, number, number] = [0.8, 0.6, 0];
 
 /**
  * Brightness multiplier from the craters under (x, y, z): a darker floor and a
@@ -188,9 +190,22 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
       out.rgb = mix([214, 158, 78], [190, 128, 60], 0.5 + 0.5 * Math.sin(lat * 4));
       return out;
     }
-    case "phobos":
+    case "phobos": {
+      // Stickney, the giant crater at one end, with a bright raised rim.
+      const d = 1 - (x * STICKNEY[0] + y * STICKNEY[1] + z * STICKNEY[2]);
+      const size = 1 - Math.cos(0.55);
+      let k = craters(CRATERS.phobos, x, y, z, 1.2);
+      if (d < size) k = d / size > 0.72 ? 1.3 : 0.58 + 0.2 * (d / size);
+      // Parallel grooves raked across the far side.
+      else if (x < 0.35 && Math.abs(Math.sin(y * 16 + z * 5)) < 0.22) k *= 0.74;
+      const n = fbm3(x * 3, y * 3, z * 3, 17);
+      out.rgb = scale(mix([158, 146, 132], [118, 108, 98], smoothstep(0.4, 0.65, n)), k);
+      return out;
+    }
     case "deimos": {
-      out.rgb = scale([132, 120, 108], craters(CRATERS[name], x, y, z, 1));
+      // Smoother than Phobos: a blanket of dust over a few soft craters.
+      const n = fbm3(x * 2.5, y * 2.5, z * 2.5, 18);
+      out.rgb = scale(mix([176, 164, 148], [138, 128, 116], smoothstep(0.42, 0.66, n)), craters(CRATERS.deimos, x, y, z, 0.7));
       return out;
     }
     case "uranus": {

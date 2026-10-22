@@ -32,8 +32,16 @@ const QUARTER_SAMPLES = [0.25, 0.25, 0.75, 0.25, 0.25, 0.75, 0.75, 0.75];
 const GAIN = 0.92;
 /** Light on the side turned away from the key light. */
 const AMBIENT = 0.3;
-/** How far a lumpy body's silhouette strays from a circle, as a fraction of its radius. */
-const LUMP = 0.34;
+/**
+ * Small captured moons are lumpy triaxial ellipsoids (semi-axes as fractions of
+ * the longest, roughly their measured shapes), tumbling in 3D, rather than
+ * circles with a wobbly outline: the outline then stays a consistent potato as
+ * it turns, and the light falls across the real shape.
+ */
+const POTATO: Partial<Record<BodyName, { axes: [number, number, number]; lumps: number; seed: number }>> = {
+  phobos: { axes: [1, 0.81, 0.67], lumps: 0.09, seed: 3 },
+  deimos: { axes: [1, 0.8, 0.73], lumps: 0.05, seed: 4 },
+};
 
 /** Atmosphere tint for the rim of bodies that have air. */
 const ATMOSPHERE: Partial<Record<BodyName, [number, number, number]>> = {
@@ -100,6 +108,9 @@ export class BodyLayer {
   private s: Sample = { sphere: false, ring: 0, ringLight: 0 };
   private e1: V3 = [1, 0, 0];
   private e2: V3 = [0, 1, 0];
+  private q: V3 = [0, 0, 0];
+  /** Surface direction in the body's own frame at the last potato hit. */
+  private bodyDir: V3 = [1, 0, 0];
 
   resize(cols: number, rows: number, cw: number, ch: number) {
     this.cols = cols;
@@ -152,13 +163,88 @@ export class BodyLayer {
     for (const b of order) this.rasterizeBody(b);
   }
 
-  /** The silhouette radius toward screen direction (px, py), in body radii: 1 unless lumpy. */
-  private silhouette(b: Body, px: number, py: number) {
-    if (!b.lumpy) return 1;
-    // Lumps turn with the spin, so the rock tumbles.
-    const a = Math.atan2(py, px) + b.spin;
-    const seed = b.name === "phobos" ? 3 : 4;
-    return 1 + LUMP * (noise3(Math.cos(a) * 1.3 + 7, Math.sin(a) * 1.3, b.spin * 0.15, seed) - 0.5) * 2;
+  /** The silhouette radius in body radii toward a screen direction, for rim lookups: 1, or a little in for potatoes. */
+  private silhouette(b: Body, _px: number, _py: number) {
+    return POTATO[b.name] ? 0.8 : 1;
+  }
+
+  /** Camera-frame vector into the body's turning frame (z on the spin axis). */
+  private toBody(b: Body, x: number, y: number, z: number, out: V3) {
+    const { e1, e2 } = this;
+    const p = b.pole;
+    const bx = x * e1[0] + y * e1[1] + z * e1[2];
+    const by = x * e2[0] + y * e2[1] + z * e2[2];
+    const cs = Math.cos(b.spin);
+    const sn = Math.sin(b.spin);
+    out[0] = bx * cs + by * sn;
+    out[1] = -bx * sn + by * cs;
+    out[2] = x * p[0] + y * p[1] + z * p[2];
+  }
+
+  /** The body's turning frame back to the camera frame. */
+  private fromBody(b: Body, x: number, y: number, z: number, out: V3) {
+    const { e1, e2 } = this;
+    const p = b.pole;
+    const cs = Math.cos(b.spin);
+    const sn = Math.sin(b.spin);
+    const bx = x * cs - y * sn;
+    const by = x * sn + y * cs;
+    out[0] = bx * e1[0] + by * e2[0] + z * p[0];
+    out[1] = bx * e1[1] + by * e2[1] + z * p[1];
+    out[2] = bx * e1[2] + by * e2[2] + z * p[2];
+  }
+
+  /** Implicit potato: negative inside. q is in the body's turning frame, in body radii. */
+  private potato(b: Body, q: V3) {
+    const shape = POTATO[b.name]!;
+    const [A, B, C] = shape.axes;
+    const len = Math.hypot(q[0], q[1], q[2]) || 1;
+    const lump = 1 + shape.lumps * (noise3((q[0] / len) * 1.6 + 5, (q[1] / len) * 1.6, (q[2] / len) * 1.6, shape.seed) * 2 - 1);
+    return Math.hypot(q[0] / A, q[1] / B, q[2] / C) - lump;
+  }
+
+  /**
+   * Ray-cast a potato from the viewer: march in from the front, then bisect to
+   * the surface. Sets this.n (camera frame) and this.bodyDir (surface direction
+   * in the body's frame, for its texture).
+   */
+  private samplePotato(b: Body, px: number, py: number) {
+    const u = px / b.r;
+    const w = -py / b.r;
+    if (u * u + w * w > 1.2 * 1.2) return false;
+    const q = this.q;
+    const at = (t: number) => {
+      this.toBody(b, u * RIGHT[0] + t * TO_VIEWER[0], w * UP[1] + t * TO_VIEWER[1], w * UP[2] + t * TO_VIEWER[2], q);
+      return this.potato(b, q) < 0;
+    };
+    let outside = 1.25;
+    let inside = NaN;
+    for (let t = 1.25; t >= -1.25; t -= 0.18) {
+      if (at(t)) {
+        inside = t;
+        break;
+      }
+      outside = t;
+    }
+    if (Number.isNaN(inside)) return false;
+    for (let k = 0; k < 6; k++) {
+      const mid = (outside + inside) / 2;
+      if (at(mid)) inside = mid;
+      else outside = mid;
+    }
+    at(inside);
+    const [A, B, C] = POTATO[b.name]!.axes;
+    const len = Math.hypot(q[0], q[1], q[2]) || 1;
+    this.bodyDir[0] = q[0] / len;
+    this.bodyDir[1] = q[1] / len;
+    this.bodyDir[2] = q[2] / len;
+    // The ellipsoid's gradient is the surface normal (the small lumps are left out of it).
+    this.fromBody(b, q[0] / (A * A), q[1] / (B * B), q[2] / (C * C), this.n);
+    const nl = Math.hypot(this.n[0], this.n[1], this.n[2]) || 1;
+    this.n[0] /= nl;
+    this.n[1] /= nl;
+    this.n[2] /= nl;
+    return true;
   }
 
   /** Cast one ray at screen offset (px, py) from the centre, y down. Fills this.s and this.n. */
@@ -166,9 +252,12 @@ export class BodyLayer {
     const s = this.s;
     s.sphere = false;
     s.ring = 0;
-    const rad = this.silhouette(b, px, py);
-    const u = px / (b.r * rad);
-    const w = -py / (b.r * rad);
+    if (POTATO[b.name]) {
+      s.sphere = this.samplePotato(b, px, py);
+      return s;
+    }
+    const u = px / b.r;
+    const w = -py / b.r;
     const d2 = u * u + w * w;
     let k = -1e9;
     if (d2 < 1) {
@@ -215,13 +304,14 @@ export class BodyLayer {
 
   private rasterizeBody(b: Body) {
     const { cw, ch, cols, rows } = this;
-    const reach = b.r * (b.name === "saturn" ? 2.3 : b.lumpy ? 1 + LUMP : 1.02);
+    const reach = b.r * (b.name === "saturn" ? 2.3 : POTATO[b.name] ? 1.15 : 1.02);
     const c0 = Math.max(0, Math.floor((b.x - reach) / cw));
     const c1 = Math.min(cols - 1, Math.floor((b.x + reach) / cw));
     const r0 = Math.max(0, Math.floor((b.y - reach) / ch));
     const r1 = Math.min(rows - 1, Math.floor((b.y + reach) / ch));
     this.frame(b);
-    if (b.r < ch * SMALL_ROWS) {
+    // Potatoes always get quarter-cell detail: their outline is what makes them read.
+    if (b.r < ch * SMALL_ROWS || POTATO[b.name]) {
       this.rasterizeSmall(b, c0, c1, r0, r1);
       return;
     }
@@ -366,9 +456,9 @@ export class BodyLayer {
               this.sample(b, (px / len) * rim, (py / len) * rim);
             }
             const [cr, cg, cb] = this.shade(b, undefined);
-            const fade = coverage >= 1 ? 1 : 0.25 + 0.75 * coverage;
-            if ((0.3 * cr + 0.59 * cg + 0.11 * cb) * fade > 4) {
-              color = pack(cr * fade, cg * fade, cb * fade);
+            // Crisp edges: a quarter is either in (drawn at full colour) or out, never a faded smear.
+            if (coverage >= 0.5 && 0.3 * cr + 0.59 * cg + 0.11 * cb > 4) {
+              color = pack(cr, cg, cb);
               any = true;
             }
           }
@@ -406,12 +496,19 @@ export class BodyLayer {
     let light = AMBIENT + (1 - AMBIENT) * lum * (0.45 + 0.55 * lum);
     light *= 0.58 + 0.42 * facing;
 
-    const bx = dot(n, this.e1);
-    const by = dot(n, this.e2);
-    const bz = dot(n, b.pole);
-    const cs = Math.cos(b.spin);
-    const sn = Math.sin(b.spin);
-    const s = surface(b.name, bx * cs + by * sn, -bx * sn + by * cs, bz, this.time);
+    let s;
+    if (POTATO[b.name]) {
+      // Texture by position on the potato, not by its normal.
+      const d = this.bodyDir;
+      s = surface(b.name, d[0], d[1], d[2], this.time);
+    } else {
+      const bx = dot(n, this.e1);
+      const by = dot(n, this.e2);
+      const bz = dot(n, b.pole);
+      const cs = Math.cos(b.spin);
+      const sn = Math.sin(b.spin);
+      s = surface(b.name, bx * cs + by * sn, -bx * sn + by * cs, bz, this.time);
+    }
     const g = light * GAIN;
     let cr = s.rgb[0] * g;
     let cg = s.rgb[1] * g;

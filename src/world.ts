@@ -82,11 +82,14 @@ export interface Shark {
 /**
  * How much of a dragon's wing reach shows right now: each beat shortens it
  * (the wing rises out of view) and folding shortens it further. After
- * ascii-birds by FP2003.
+ * ascii-birds by FP2003, whose birds lose up to half; dragons lose at most
+ * 30%, so a raised wing never thins below a cell.
  */
 export function wingReach(sh: Shark) {
-  return (1 - 0.62 * sh.tuck) * (1 - 0.5 * sh.flap * (0.5 + 0.5 * Math.sin(sh.wingPhase)));
+  return (1 - 0.62 * sh.tuck) * (1 - 0.3 * sh.flap * (0.5 + 0.5 * Math.sin(sh.wingPhase)));
 }
+
+const DRAGON_KINDS = new Set<SharkKind>(["crimson", "emerald", "violet", "gold"]);
 
 /** Share of time a dragon spends in bursts of wingbeats rather than gliding. */
 const FLAPPING = 0.35;
@@ -161,7 +164,8 @@ export class World {
     this.sharks = [];
     for (let i = 0; i < sharkCount; i++) {
       const { kind, size } = this.sharkSpecs[i];
-      const length = baseLength * size;
+      // Dragons are a little shorter than sharks; their wings make up the width.
+      const length = baseLength * size * (DRAGON_KINDS.has(kind) ? 0.88 : 1);
       const orbitRadius = minSide * rand(0.28, 0.4);
       const a = (i / sharkCount) * TAU + rand(-0.4, 0.4);
       const orbitDir: 1 | -1 = i % 2 === 0 ? 1 : -1;

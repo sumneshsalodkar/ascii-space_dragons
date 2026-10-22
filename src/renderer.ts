@@ -9,7 +9,7 @@
  *      shaded by the light, dense glyphs, and shimmering accent colours
  */
 import { BodyLayer } from "./bodies";
-import { DRAGON_REACH, Part, SHOULDER, WING_TIP, dragonHalfWidth, dragonSway, sampleDragonBody, sampleWing, type DragonHit } from "./dragon";
+import { DRAGON_REACH, EYE_S, Part, SHOULDER, WING_TIP, bodyHalfWidth, dragonHalfWidth, dragonSway, sampleDragonBody, sampleWing, type DragonHit } from "./dragon";
 import { clamp, hash3, smoothstep } from "./math";
 import { SolarSystem, type SolarOptions } from "./solar";
 import { DUST_RGB, STAR_RGB, Space } from "./space";
@@ -56,7 +56,14 @@ const MARK_GLYPHS = "#%@";
 const FLAG_HORN = 7;
 const FLAG_WING = 8;
 const FLAG_BONE = 9;
-const WING_GLYPHS = ":;:";
+const WING_GLYPHS = ".:'";
+/**
+ * Dragon hide, sparse to dense ink: scale-shaped glyphs instead of the sharks'
+ * skin ramp, so the texture reads as scales without drawing scales smaller than a cell.
+ */
+const SCALE_RAMP = ":^nmwM#";
+/** Debug: ?silhouette draws every dragon in one flat colour, to check the shape reads. */
+const SILHOUETTE = typeof location !== "undefined" && new URLSearchParams(location.search).has("silhouette");
 const HORN_GLYPHS = "^'";
 /** Bone strokes by direction on screen: horizontal, falling, vertical, rising (y down). After ascii-birds. */
 const STROKE_GLYPHS = ["-", "\\", "|", "/"];
@@ -284,13 +291,14 @@ const KINDS = Object.keys(SHAPES) as SharkKind[];
 const DRAGON_FLAGS: Record<Part, number> = {
   [Part.None]: 0,
   [Part.Body]: FLAG_BODY,
-  [Part.Spike]: FLAG_RIDGE,
+  [Part.Ridge]: FLAG_RIDGE,
+  [Part.Brow]: FLAG_RIDGE,
+  [Part.Nostril]: FLAG_MARK,
   [Part.Eye]: FLAG_EYE,
   [Part.Horn]: FLAG_HORN,
   [Part.Wing]: FLAG_WING,
   [Part.Bone]: FLAG_BONE,
   [Part.Leg]: FLAG_FIN,
-  [Part.Scale]: FLAG_MARK,
 };
 
 /** A dragon's shoulders on the sim spine (no body wave), and its heading there. */
@@ -673,7 +681,8 @@ export class AsciiRenderer {
       const hit = this.dragonHit;
       this.hitStroke = NO_STROKE;
       const facing = bestNx * -0.6 + bestNy * -0.8;
-      if (!sampleDragonBody(s, a, bestSign, L, facing, this.blink, hit)) {
+      const cell = (this.cw + this.ch) / 2;
+      if (!sampleDragonBody(s, a, L, cell, facing, this.blink, hit)) {
         // Wings hang on the rigid shoulder frame, not the swaying spine.
         const dx = px - this.shX;
         const dy = py - this.shY;
@@ -681,7 +690,7 @@ export class AsciiRenderer {
         const lat = -dx * this.hy + dy * this.hx;
         const right = lat > 0;
         const reach = right ? this.wingRight : this.wingLeft;
-        if (!sampleWing(back, Math.abs(lat), L, reach, this.sweep, right ? this.dimRight : this.dimLeft, hit)) return false;
+        if (!sampleWing(back, Math.abs(lat), L, cell, reach, this.sweep, right ? this.dimRight : this.dimLeft, hit)) return false;
         this.hitS = SHOULDER + back / L;
         this.hitV = lat;
         if (hit.part === Part.Bone) {
@@ -862,7 +871,7 @@ export class AsciiRenderer {
         this.blink = (t + sh.id * 1.3) % 5.2 > 5.0;
         if (!this.blink) {
           // Both eyes, on the swaying spine, for their glow.
-          const k = 0.062 * (N - 1);
+          const k = EYE_S * (N - 1);
           const k0 = Math.floor(k);
           const fr = k - k0;
           const ex = spine[k0 * 2] + (spine[(k0 + 1) * 2] - spine[k0 * 2]) * fr;
@@ -872,7 +881,7 @@ export class AsciiRenderer {
           const tl = Math.hypot(tx, ty) || 1;
           tx /= tl;
           ty /= tl;
-          const off = dragonHalfWidth(0.062) * L * 0.65;
+          const off = bodyHalfWidth(EYE_S, L, (cw + ch) / 2) * 0.68;
           const r = Math.max(cw, ch) * 1.4 * sh.depth;
           this.eyes.push({ x: ex - ty * off, y: ey + tx * off, r }, { x: ex + ty * off, y: ey - tx * off, r });
         }
@@ -980,21 +989,16 @@ export class AsciiRenderer {
         const set = shade >= 0.5 ? EDGE_HEAVY : EDGE_LIGHT;
         const g = (70 + shade * 80) * dim;
         ctx.fillStyle =
-          roll < 0.07
+          roll < (shape.dragon ? 0.02 : 0.07)
             ? accents[key % accents.length]
             : `rgb(${Math.round(g * tr)},${Math.round(g * tg)},${Math.min(255, Math.round(g * tb + 6))})`;
         ctx.fillText(set[(key >>> 8) % set.length], x + cw / 2, y + ch / 2 + 1);
         continue;
       }
 
-      if (flag === FLAG_WING) {
-        // Membrane: see-through, so it reads as skin stretched between bones rather than more body.
-        const g = (95 + shade * 280) * dim;
-        ctx.fillStyle =
-          roll < 0.03
-            ? accents[key % accents.length]
-            : `rgb(${Math.min(255, Math.round(g * tr * 0.95))},${Math.min(255, Math.round(g * tg * 0.85))},${Math.min(255, Math.round(g * tb * 0.85))})`;
-        ctx.fillText(WING_GLYPHS[(key >>> 8) % WING_GLYPHS.length], x + cw / 2, y + ch / 2 + 1);
+      if (SILHOUETTE && shape.dragon) {
+        ctx.fillStyle = "#d8d8d8";
+        ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
         continue;
       }
 
@@ -1007,15 +1011,17 @@ export class AsciiRenderer {
         level = 210;
         glyph = HORN_GLYPHS[(key >>> 8) % HORN_GLYPHS.length];
       } else if (flag === FLAG_WING) {
-        level = 34 + shade * 110;
+        // Membrane: a solid, darker sheet like a shark's fin, lightening toward its edge.
+        level = 40 + shade * 120;
         glyph = WING_GLYPHS[(key >>> 8) % WING_GLYPHS.length];
       } else if (flag === FLAG_BONE) {
         level = 70 + shade * 110;
         const stroke = this.sharkStroke[i];
         glyph = stroke === NO_STROKE ? BONE_GLYPHS[(key >>> 8) % BONE_GLYPHS.length] : STROKE_GLYPHS[stroke];
       } else if (flag === FLAG_EYE) {
+        // A dragon's eye is a bright ember cell with a dark slit pupil; a shark's is a dark bead.
         level = 12;
-        glyph = "o";
+        glyph = shape.dragon ? "|" : "o";
       } else if (flag === FLAG_MARK) {
         level = 24 + shade * 22;
         glyph = MARK_GLYPHS[(key >>> 8) % MARK_GLYPHS.length];
@@ -1025,7 +1031,8 @@ export class AsciiRenderer {
       } else {
         level = 46 + shade * 160;
         const jitter = ((key >>> 4) % 3) - 1;
-        glyph = SKIN_RAMP[clamp(Math.floor((1 - shade) * 8.99) + jitter, 0, SKIN_RAMP.length - 1)];
+        const ramp = shape.dragon ? SCALE_RAMP : SKIN_RAMP;
+        glyph = ramp[clamp(Math.floor((1 - shade) * (ramp.length - 0.01)) + jitter, 0, ramp.length - 1)];
       }
       level *= dim;
       // Dragons are brightest at the head and fade toward the tail.
@@ -1033,15 +1040,21 @@ export class AsciiRenderer {
       // Tinted per species; the classic tint is a cool blue-grey, like a back seen through deep water.
       // Horns are bone-coloured whatever the hide; wing membranes a darker, warmer shade of it.
       const [kr, kg, kb] = flag === FLAG_HORN ? [1.05, 1.0, 0.86] : flag === FLAG_WING ? [tr * 0.9, tg * 0.82, tb * 0.82] : [tr, tg, tb];
-      ctx.fillStyle = `rgb(${Math.min(255, Math.round(level * kr))},${Math.min(255, Math.round(level * kg))},${Math.min(255, Math.round(level * kb + 4))})`;
+      ctx.fillStyle =
+        flag === FLAG_EYE && shape.dragon
+          ? `rgb(${Math.round(255 * dim)},${Math.round(168 * dim)},${Math.round(64 * dim)})`
+          : `rgb(${Math.min(255, Math.round(level * kr))},${Math.min(255, Math.round(level * kg))},${Math.min(255, Math.round(level * kb + 4))})`;
       ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
 
       let color: string;
-      if (flag === FLAG_EYE) color = shape.dragon ? "#ffb347" : "#9aa0ad";
-      else if (flag === FLAG_WING) color = roll < 0.03 ? accents[key % accents.length] : "#120e10";
+      // Dragons glint far less than sharks, so the hide reads as one surface rather than speckle.
+      const accentOdds = shape.dragon ? 0.02 : 0.09;
+      const whiteOdds = shape.dragon ? 0.03 : 0.13;
+      if (flag === FLAG_EYE) color = shape.dragon ? "#2a1205" : "#9aa0ad";
+      else if (flag === FLAG_WING) color = roll < 0.01 ? accents[key % accents.length] : "#120e10";
       else if (flag === FLAG_MARK) color = `rgb(${Math.round(70 * tr)},${Math.round(70 * tg)},${Math.round(70 * tb)})`;
-      else if (roll < 0.09) color = accents[key % accents.length];
-      else if (roll < 0.13) color = "#ffffff";
+      else if (roll < accentOdds) color = accents[key % accents.length];
+      else if (roll < whiteOdds) color = "#ffffff";
       else color = shade > 0.55 ? "#0e0f13" : "#1b1d24";
       ctx.fillStyle = color;
       ctx.fillText(glyph, x + cw / 2, y + ch / 2 + 1);

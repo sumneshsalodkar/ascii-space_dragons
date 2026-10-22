@@ -1,31 +1,53 @@
 /**
- * Dragon anatomy, seen from above. Everything is a fraction of the dragon's
- * length L.
+ * Dragon anatomy, seen from above, designed for the character grid.
  *
- * The body (head, horns, spikes, scales, legs, tail) is sampled in the shark
- * renderer's spine coordinates: s along the spine from the snout, a across it.
- * The wings are not: they hang on a rigid shoulder frame, so they stay crisp
- * while the neck and tail sway (after ascii-birds by FP2003, whose raptors are
- * one rigid frame). Bigger heads and horns than life, so they read at a few
- * cells across (kim-wing's ascii-animation modelling notes).
+ * Every part has a minimum size in cells as well as a size in body lengths:
+ * the renderer draws a fully covered cell as a solid shaded block but a partly
+ * covered one as a single loose glyph, so anything thinner than a cell breaks
+ * into dots. ascii-sharks gets away without this because no part of a shark is
+ * under two cells wide; a dragon's neck, tail, horns and wing bones are.
+ *
+ * The body (head, horns, ridge, legs, tail) is sampled in the shark renderer's
+ * spine coordinates: s along the spine from the snout, a across it in px. The
+ * wings hang on a rigid shoulder frame instead, so they stay crisp while the
+ * neck and tail sway (after ascii-birds by FP2003). The head is oversized so
+ * the face reads at a few cells across (kim-wing's ascii-animation notes).
  */
 import { clamp, smoothstep } from "./math";
 
 /** Where the wings hinge, as a fraction of length from the snout. */
 export const SHOULDER = 0.27;
 
-/** Half-width of the body along the spine, s ∈ [0, 1] snout → tail tip. */
+/** Half-width of the body along the spine as a fraction of length, s ∈ [0, 1] snout → tail tip. */
 export function dragonHalfWidth(s: number) {
-  if (s < 0.035) return 0.022 + (0.023 * s) / 0.035; // snout
-  if (s < 0.105) return 0.045 + 0.008 * Math.sin(((s - 0.035) / 0.07) * Math.PI); // head and jaw
-  if (s < 0.13) return 0.045 - (0.019 * (s - 0.105)) / 0.025; // throat
-  if (s < 0.22) return 0.026 + (0.008 * (s - 0.13)) / 0.09; // neck
-  if (s < 0.5) return 0.034 + 0.032 * Math.sin(((s - 0.22) / 0.28) * Math.PI); // chest and belly
-  if (s < 0.57) return 0.034 - (0.005 * (s - 0.5)) / 0.07; // hips
-  if (s < 0.92) return 0.029 - (0.021 * (s - 0.57)) / 0.35; // tail
-  // Spade at the tail tip: a diamond.
-  const k = (s - 0.92) / 0.08;
-  return 0.008 + 0.032 * Math.sin(k * Math.PI) * (k < 0.6 ? k / 0.6 : 1);
+  if (s < 0.03) return 0.03 + (0.025 * s) / 0.03; // snout
+  if (s < 0.11) return 0.055 + 0.01 * Math.sin(((s - 0.03) / 0.08) * Math.PI); // skull and jaw
+  if (s < 0.135) return 0.055 - (0.021 * (s - 0.11)) / 0.025; // throat
+  if (s < 0.22) return 0.034 + (0.01 * (s - 0.135)) / 0.085; // neck
+  if (s < 0.5) return 0.044 + 0.042 * Math.sin(((s - 0.22) / 0.28) * Math.PI); // chest and belly
+  if (s < 0.57) return 0.044 - (0.006 * (s - 0.5)) / 0.07; // hips
+  if (s < 0.9) return 0.038 - (0.026 * (s - 0.57)) / 0.33; // tail
+  return 0.012 + 0.033 * spade(s); // spade at the tip
+}
+
+/** 0 → 1 → 0 across the tail's spade, peaking a little past its middle. */
+function spade(s: number) {
+  const k = (s - 0.9) / 0.1;
+  return Math.sin(k * Math.PI) * (k < 0.6 ? k / 0.6 : 1);
+}
+
+/** The least half-width, in cells, each part may shrink to on a small screen. */
+function minHalfCells(s: number) {
+  if (s < 0.03) return 0.9 + (0.6 * s) / 0.03;
+  if (s < 0.11) return 1.5;
+  if (s < 0.135) return 1.5 - (0.7 * (s - 0.11)) / 0.025;
+  if (s < 0.9) return 0.8 - (0.25 * Math.max(0, s - 0.57)) / 0.33;
+  return 0.55 + 1.0 * spade(s);
+}
+
+/** Half-width in px of the body at s, for a dragon of length L on a grid of cell px. */
+export function bodyHalfWidth(s: number, L: number, cell: number) {
+  return Math.max(dragonHalfWidth(s) * L, minHalfCells(s) * cell);
 }
 
 /**
@@ -57,44 +79,30 @@ const WING: [number, number][] = [
   [0.21, 0.05], // root, trailing edge
 ];
 /** Arm (root → elbow → wrist) and finger bones (wrist → each finger tip). */
-const BONES: [number, number][] = [
+const ARM: [number, number][] = [
   [0, 1],
   [1, 2],
+];
+const FINGERS: [number, number][] = [
   [2, 3],
   [2, 5],
   [2, 7],
   [2, 9],
 ];
-const BONE_WIDTH = 0.009;
 /** The wingtip, for trails. */
 export const WING_TIP = WING[3];
-
-/** Horns sweep back from the brow: (s, a) triangle corners. */
-const HORN: [number, number][] = [
-  [0.045, 0.036],
-  [0.085, 0.028],
-  [0.19, 0.1],
-];
-/** Small hind legs tucked against the hips. */
-const LEG: [number, number][] = [
-  [0.5, 0.03],
-  [0.55, 0.03],
-  [0.575, 0.075],
-];
-/** Scale rows along the body, and scales across it (in units of the half-width). */
-const SCALE_ROW = 0.045;
-const SCALE_COL = 0.34;
 
 export const enum Part {
   None,
   Body,
-  Spike,
+  Ridge,
   Eye,
   Horn,
   Wing,
   Bone,
   Leg,
-  Scale,
+  Nostril,
+  Brow,
 }
 
 export interface DragonHit {
@@ -118,58 +126,72 @@ function inPolygon(x: number, y: number, poly: [number, number][], sx: number, s
   return inside;
 }
 
+/** Whether (x, y) lies within a capsule from p to q whose half-thickness tapers from r0 to r1. */
+function inCapsule(x: number, y: number, px: number, py: number, qx: number, qy: number, r0: number, r1: number) {
+  const dx = qx - px;
+  const dy = qy - py;
+  const t = clamp(((x - px) * dx + (y - py) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+  return Math.hypot(x - px - dx * t, y - py - dy * t) <= r0 + (r1 - r0) * t;
+}
+
+/** Where the eyes sit along the head, as a fraction of length. */
+const EYE_S = 0.072;
+export { EYE_S };
+
 /**
  * Body, head, horns and legs at spine coordinates (s, a = distance from the
- * spine, px). facing is how much the surface there turns toward the light.
+ * spine, px). cell is the grid's cell size in px; facing is how much the
+ * surface there turns toward the light.
  */
-export function sampleDragonBody(s: number, a: number, side: number, L: number, facing: number, blink: boolean, out: DragonHit): boolean {
-  const w = dragonHalfWidth(s) * L;
-  if (a <= w) {
+export function sampleDragonBody(s: number, a: number, L: number, cell: number, facing: number, blink: boolean, out: DragonHit): boolean {
+  const u = s * L;
+  const w = bodyHalfWidth(s, L, cell);
+  if (s >= 0 && s <= 1 && a <= w) {
     const across = a / (w || 1);
     out.part = Part.Body;
     // Rounded back, lit from the top-left, flanks and belly falling into shadow.
     out.shade = 0.62 - across * across * 0.42 + facing * across * 0.26;
-    if (s > 0.045 && s < 0.08 && across > 0.42 && across < 0.88) {
-      // Eyes; a closed eye is just a dark slit.
+    const eyeU = EYE_S * L;
+    if (Math.abs(u - eyeU) < 0.55 * cell && across > 0.4 && across < 0.95) {
+      // One bright ember cell each side; a closed eye is just a dark slit.
       out.part = blink ? Part.Body : Part.Eye;
       out.shade = blink ? 0.12 : 1;
-    } else if (s > 0.13 && s < 0.9 && across < 0.3 && (s * 30) % 1 < 0.42) {
-      // A ridge of spikes down the spine, shrinking toward the tail.
-      out.part = Part.Spike;
-      out.shade = 0.9 - 0.3 * smoothstep(0.5, 0.9, s);
-    } else if (s < 0.03) {
+    } else if (u > eyeU + 0.55 * cell && u < eyeU + 1.5 * cell && across > 0.35) {
+      // Brow ridge over the eyes.
+      out.part = Part.Brow;
+      out.shade = 0.88;
+    } else if (u < Math.max(0.025 * L, 0.9 * cell) && across > 0.25 && across < 0.75) {
+      out.part = Part.Nostril;
+      out.shade = 0.08;
+    } else if (s < 0.035) {
       out.shade = Math.max(out.shade, 0.74); // pale snout
-    } else if (s > 0.13 && s < 0.92) {
-      // Overlapping scales in offset rows: a dark crescent along each scale's trailing edge.
-      const row = s / SCALE_ROW;
-      const offset = Math.floor(row) % 2 === 0 ? 0 : 0.5;
-      const lx = (((across * side) / SCALE_COL + offset) % 1 + 1) % 1;
-      const ly = row % 1;
-      if (ly > 0.7 && Math.abs(lx - 0.5) < 0.42) out.part = Part.Scale;
+    } else if (s > 0.135 && s < 0.9 && across < Math.max(0.24, (0.55 * cell) / w)) {
+      // One continuous ridge down the spine, like a shark's dorsal stripe, fading toward the tail.
+      out.part = Part.Ridge;
+      out.shade = 0.95 - 0.35 * smoothstep(0.5, 0.9, s);
     }
     return true;
   }
-  if (inPolygon(s * L, a, HORN, L, L)) {
+  // Horns: thick at the brow, swept back and out to a point.
+  const headW = bodyHalfWidth(0.07, L, cell);
+  const hornU = EYE_S * L + 1.1 * cell;
+  const hornA = headW * 0.6;
+  const hornTipU = hornU + Math.max(0.12 * L, 4 * cell);
+  const hornTipA = hornA + Math.max(0.05 * L, 1.6 * cell);
+  if (inCapsule(u, a, hornU, hornA, hornTipU, hornTipA, Math.max(0.014 * L, 0.6 * cell), 0.3 * cell)) {
     out.part = Part.Horn;
     out.shade = 0.85;
     return true;
   }
-  if (inPolygon(s * L, a, LEG, L, L)) {
+  // Hind legs, tucked back along the hips.
+  const hipW = bodyHalfWidth(0.52, L, cell);
+  if (inCapsule(u, a, 0.52 * L, hipW * 0.8, 0.6 * L, hipW + Math.max(0.035 * L, 1.4 * cell), 0.5 * cell, 0.4 * cell)) {
     out.part = Part.Leg;
-    out.shade = 0.42;
+    out.shade = 0.45;
     return true;
   }
   out.part = Part.None;
   return false;
-}
-
-function nearSegment(x: number, y: number, p: [number, number], q: [number, number], sx: number, sy: number, width: number) {
-  const px = p[0] * sx;
-  const py = p[1] * sy;
-  const dx = q[0] * sx - px;
-  const dy = q[1] * sy - py;
-  const t = clamp(((x - px) * dx + (y - py) * dy) / (dx * dx + dy * dy || 1), 0, 1);
-  return Math.hypot(x - px - dx * t, y - py - dy * t) < width;
 }
 
 /**
@@ -177,26 +199,39 @@ function nearSegment(x: number, y: number, p: [number, number], q: [number, numb
  * from the centre line). reach shortens the span; sweep pushes the hand back
  * (each upstroke, and folding); dim darkens a raised or inside wing.
  */
-export function sampleWing(back: number, outward: number, L: number, reach: number, sweep: number, dim: number, out: DragonHit): boolean {
+export function sampleWing(back: number, outward: number, L: number, cell: number, reach: number, sweep: number, dim: number, out: DragonHit): boolean {
   const sy = L * reach;
   // Sweep moves the outer wing back, more toward the tip.
   const p = clamp(outward / (0.4 * sy || 1), 0, 1);
   const b = back - sweep * L * Math.pow(p, 1.6);
-  if (b < -0.04 * L || b > 0.3 * L || !inPolygon(b, outward, WING, L, sy)) return false;
-  for (const [i, j] of BONES) {
-    if (nearSegment(b, outward, WING[i], WING[j], L, sy, BONE_WIDTH * L)) {
-      out.part = Part.Bone;
-      out.shade = clamp(0.9 - dim, 0.2, 1);
-      out.back = (WING[j][0] - WING[i][0]) * L;
-      out.out = (WING[j][1] - WING[i][1]) * sy;
-      return true;
+  if (b < -0.05 * L || b > 0.31 * L) return false;
+  const inside = inPolygon(b, outward, WING, L, sy);
+  // Bones are at least a cell thick, so they read as solid struts, and may stand
+  // a little proud of the membrane's edge.
+  const arm = Math.max(0.012 * L, 0.6 * cell);
+  const finger = Math.max(0.008 * L, 0.5 * cell);
+  for (const [bones, r0, r1] of [
+    [ARM, arm, arm],
+    [FINGERS, finger, finger * 0.6],
+  ] as const) {
+    for (const [i, j] of bones) {
+      const [pb, po] = WING[i];
+      const [qb, qo] = WING[j];
+      if (inCapsule(b, outward, pb * L, po * sy, qb * L, qo * sy, r0, r1)) {
+        out.part = Part.Bone;
+        out.shade = clamp(0.92 - dim, 0.25, 1);
+        out.back = (qb - pb) * L;
+        out.out = (qo - po) * sy;
+        return true;
+      }
     }
   }
+  if (!inside) return false;
   out.part = Part.Wing;
-  // Membrane: thin and dark near the body, catching more light toward the edge.
-  out.shade = clamp(0.16 + 0.2 * p - dim * 0.5, 0.04, 1);
+  // Membrane: darker near the body where it is thick, catching more light toward the edge.
+  out.shade = clamp(0.3 + 0.32 * p - dim * 0.5, 0.08, 1);
   return true;
 }
 
 /** How far any part of the dragon reaches from its spine, as a fraction of L. */
-export const DRAGON_REACH = 0.55;
+export const DRAGON_REACH = 0.58;
