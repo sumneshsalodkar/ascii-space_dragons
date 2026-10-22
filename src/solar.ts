@@ -178,6 +178,8 @@ export interface Asteroid {
 export interface SolarOptions {
   /** Start the camera here. */
   focus?: Stop;
+  /** Debug: hold the camera on any planet, including ones that aren't stops (Mercury, Venus). */
+  look?: PlanetName;
   /** Multiplies the clock. */
   speed?: number;
   /** Stay on the first stop. */
@@ -217,6 +219,7 @@ export class SolarSystem {
   private speed: number;
   private hold: boolean;
   private dwell?: number;
+  private look?: PlanetName;
   private width = 0;
   private height = 0;
   private rowHeight = 18;
@@ -237,6 +240,8 @@ export class SolarSystem {
     this.hold = options.hold ?? false;
     this.dwell = options.dwell;
     this.stop = Math.max(0, STOPS.indexOf(options.focus ?? "earth"));
+    this.look = options.look;
+    if (this.look) this.hold = true;
     this.dwellLeft = this.nextDwell();
     this.bodies = (Object.keys(PHYSICAL) as BodyName[]).map((name) => ({
       name,
@@ -296,7 +301,7 @@ export class SolarSystem {
   }
 
   private stopPose(i: number) {
-    const s = STOPS[i];
+    const s = this.look ?? STOPS[i];
     if (s === "belt") {
       // Ride along with the belt's middle at its own orbital rate.
       const mid = (BELT_INNER + BELT_OUTER) / 2;

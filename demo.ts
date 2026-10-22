@@ -1,4 +1,4 @@
-import { OceanEngine, type SharkKind, type SharkSpec, type Stop } from "./src";
+import { OceanEngine, type SharkKind, type SharkSpec, type SolarOptions, type Stop } from "./src";
 
 const params = new URLSearchParams(location.search);
 
@@ -13,4 +13,6 @@ new OceanEngine(document.querySelector("canvas")!, sharks, {
   speed: params.has("speed") ? Number(params.get("speed")) : undefined,
   hold: params.has("hold"),
   dwell: params.has("dwell") ? Number(params.get("dwell")) : undefined,
+  // ?look=mercury holds the camera on any planet, stop or not.
+  look: (params.get("look") as SolarOptions["look"] | null) ?? undefined,
 });

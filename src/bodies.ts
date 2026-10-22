@@ -19,14 +19,15 @@ const RAMP_CANDIDATES = " .:-=+*#%@";
 /** Edge glyphs by the direction of the rim: horizontal, falling, vertical, rising (screen y down). */
 const EDGE_GLYPHS = ["-", "\\", "|", "/"];
 const SUBSAMPLES = [0.25, 0.3, 0.75, 0.3, 0.25, 0.72, 0.75, 0.72];
-/** A finer 3×3 grid for small bodies, where every cell of the outline counts. */
-const FINE_SUBSAMPLES = [1, 3, 5].flatMap((y) => [1, 3, 5].flatMap((x) => [x / 6, y / 6]));
 /**
- * Bodies smaller than this many rows in radius are drawn as solid shaded blocks
- * with soft, faded edges and no glyphs: at a few cells across, glyphs and edge
- * strokes break the disc into what reads as rows of text rather than one shape.
+ * Bodies smaller than this many rows in radius are drawn at 2×2 detail per
+ * cell: each quarter of a cell is shaded on its own, like the block elements
+ * ▘▝▖▗, with soft edges and no glyphs. At a few cells across, whole-cell
+ * glyphs and edge strokes break the disc into what reads as rows of text.
  */
 const SMALL_ROWS = 2.6;
+/** Four coverage samples inside each quarter-cell, as fractions of the quarter. */
+const QUARTER_SAMPLES = [0.25, 0.25, 0.75, 0.25, 0.25, 0.75, 0.75, 0.75];
 /** Overall brightness, kept below full so planets sit behind text in dark mode. */
 const GAIN = 0.92;
 /** Light on the side turned away from the key light. */
@@ -57,6 +58,9 @@ const HALO: Partial<Record<BodyName, [number, number, number]>> = {
 
 const FLAG_BLOCK = 1;
 const FLAG_GLYPH = 2;
+/** Four separately coloured quarters (small bodies). */
+const FLAG_QUARTERS = 3;
+const EMPTY = -1;
 
 type V3 = [number, number, number];
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -81,6 +85,8 @@ export class BodyLayer {
   private fill = new Int32Array(0);
   private ink = new Int32Array(0);
   private glyph = new Uint16Array(0);
+  /** Quarter colours for FLAG_QUARTERS cells, four per cell (top-left, top-right, bottom-left, bottom-right). */
+  private quarters = new Int32Array(0);
   private cols = 0;
   private rows = 0;
   private cw = 12;
@@ -105,6 +111,7 @@ export class BodyLayer {
     this.fill = new Int32Array(n);
     this.ink = new Int32Array(n);
     this.glyph = new Uint16Array(n);
+    this.quarters = new Int32Array(n * 4);
   }
 
   /**
@@ -214,8 +221,11 @@ export class BodyLayer {
     const r0 = Math.max(0, Math.floor((b.y - reach) / ch));
     const r1 = Math.min(rows - 1, Math.floor((b.y + reach) / ch));
     this.frame(b);
-    const small = b.r < ch * SMALL_ROWS;
-    const samples = small ? FINE_SUBSAMPLES : SUBSAMPLES;
+    if (b.r < ch * SMALL_ROWS) {
+      this.rasterizeSmall(b, c0, c1, r0, r1);
+      return;
+    }
+    const samples = SUBSAMPLES;
     const air = ATMOSPHERE[b.name];
     // The key light's direction on screen (y up), for the warm/cool rim.
     const lx = dot(b.light, RIGHT);
@@ -275,16 +285,6 @@ export class BodyLayer {
         }
         const lum = (0.3 * cr + 0.59 * cg + 0.11 * cb) / 255;
 
-        if (small) {
-          // One solid figure: shaded blocks, edges fading with how much of the cell the body covers.
-          if (coverage < 0.15 || lum < 0.02) continue;
-          const fade = coverage >= 0.85 ? 1 : 0.3 + 0.7 * coverage;
-          this.flag[i] = FLAG_BLOCK;
-          this.fill[i] = pack(cr * fade, cg * fade, cb * fade);
-          this.glyph[i] = 32;
-          continue;
-        }
-
         if (!sphere && ring > 0) {
           // Ring over empty space is translucent: sparse dust where thin, solid only where dense.
           const v = ring * ringLight;
@@ -334,6 +334,47 @@ export class BodyLayer {
             this.ink[i] = pack((cr + 40 * warm) * k, (cg + 18 * warm) * k, (cb + 36 * cool) * k);
           }
         }
+      }
+    }
+  }
+
+  /** Small bodies: each cell split into four quarters, each shaded and edge-faded on its own. */
+  private rasterizeSmall(b: Body, c0: number, c1: number, r0: number, r1: number) {
+    const { cw, ch, cols } = this;
+    const qw = cw / 2;
+    const qh = ch / 2;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const i = r * cols + c;
+        let any = false;
+        for (let q = 0; q < 4; q++) {
+          const qx = c * cw + (q % 2) * qw - b.x;
+          const qy = r * ch + (q >> 1) * qh - b.y;
+          let hits = 0;
+          for (let k = 0; k < QUARTER_SAMPLES.length; k += 2) {
+            if (this.sample(b, qx + QUARTER_SAMPLES[k] * qw, qy + QUARTER_SAMPLES[k + 1] * qh).sphere) hits++;
+          }
+          const coverage = hits / 4;
+          let color = EMPTY;
+          if (coverage > 0) {
+            // Shade at the quarter's centre, or at the nearest rim point when the centre is just outside.
+            const px = qx + qw / 2;
+            const py = qy + qh / 2;
+            if (!this.sample(b, px, py).sphere) {
+              const len = Math.hypot(px, py) || 1;
+              const rim = this.silhouette(b, px, py) * b.r * 0.97;
+              this.sample(b, (px / len) * rim, (py / len) * rim);
+            }
+            const [cr, cg, cb] = this.shade(b, undefined);
+            const fade = coverage >= 1 ? 1 : 0.25 + 0.75 * coverage;
+            if ((0.3 * cr + 0.59 * cg + 0.11 * cb) * fade > 4) {
+              color = pack(cr * fade, cg * fade, cb * fade);
+              any = true;
+            }
+          }
+          this.quarters[i * 4 + q] = color;
+        }
+        if (any) this.flag[i] = FLAG_QUARTERS;
       }
     }
   }
@@ -424,6 +465,22 @@ export class BodyLayer {
       if (!f || skip(i)) continue;
       const x = (i % cols) * cw;
       const y = ((i / cols) | 0) * ch;
+      if (f === FLAG_QUARTERS) {
+        // Quarters meet without a gap inside the cell; the cell keeps the grid's 1px border.
+        const hw = cw / 2;
+        const hh = ch / 2;
+        for (let q = 0; q < 4; q++) {
+          const color = this.quarters[i * 4 + q];
+          if (color === EMPTY) continue;
+          const qx = x + (q % 2) * hw;
+          const qy = y + (q >> 1) * hh;
+          const left = q % 2 === 0 ? 1 : 0;
+          const top = q < 2 ? 1 : 0;
+          ctx.fillStyle = unpack(color);
+          ctx.fillRect(Math.round(qx + left), Math.round(qy + top), Math.round(hw - left), Math.round(hh - top));
+        }
+        continue;
+      }
       if (f === FLAG_BLOCK) {
         ctx.fillStyle = unpack(this.fill[i]);
         ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);

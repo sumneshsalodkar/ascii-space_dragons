@@ -18,7 +18,9 @@ npm install && npm run dev
 Debug URL parameters: `?focus=saturn` starts the camera at a stop (`earth`,
 `mars`, `belt`, `jupiter`, `saturn`, `uranus`, `neptune`), `?speed=200` runs
 the clock faster, `?hold` keeps the camera on that stop, `?dwell=10` moves on
-after 10 seconds instead of 5–10 minutes, and `?sharks=` hides the sharks.
+after 10 seconds instead of 5–10 minutes, `?look=mercury` holds the camera on
+any planet (including Mercury and Venus, which aren't stops), and `?sharks=`
+hides the sharks.
 
 ## What's real and what's scaled
 

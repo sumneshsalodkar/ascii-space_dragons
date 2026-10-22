@@ -149,7 +149,7 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
     }
     case "mercury": {
       const n = fbm3(x * 5, y * 5, z * 5, 8);
-      out.rgb = scale(mix([156, 148, 140], [104, 98, 92], smoothstep(0.45, 0.7, n)), craters(CRATERS.mercury, x, y, z, 1));
+      out.rgb = scale(mix([186, 178, 168], [128, 120, 112], smoothstep(0.45, 0.7, n)), craters(CRATERS.mercury, x, y, z, 1));
       return out;
     }
     case "moon": {
@@ -200,7 +200,7 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
     }
     case "neptune": {
       const warp = fbm3(x * 2, y * 2, z * 6, 11) * 0.6;
-      let rgb = mix([64, 104, 206], [48, 80, 176], 0.5 + 0.5 * Math.sin(lat * 8 + warp));
+      let rgb = mix([84, 128, 232], [60, 98, 204], 0.5 + 0.5 * Math.sin(lat * 8 + warp));
       // The dark spot, and a bright companion cloud south of it.
       const lon = Math.atan2(y, x);
       if ((lon / 0.3) ** 2 + ((lat + 0.35) / 0.1) ** 2 < 1) rgb = [34, 52, 128];
