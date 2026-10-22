@@ -15,6 +15,10 @@ with space, planets and dragons.
 npm install && npm run dev
 ```
 
+To review a whole session quickly, `?ff=10` fast-forwards everything (dragons,
+camera tour, travel and orbits) 10×, with a clock showing time into the
+session: 15 minutes plays in 90 seconds.
+
 Debug URL parameters: `?focus=saturn` starts the camera at a stop (`earth`,
 `mars`, `belt`, `jupiter`, `saturn`, `uranus`, `neptune`), `?speed=200` runs
 the clock faster, `?hold` keeps the camera on that stop, `?dwell=10` moves on

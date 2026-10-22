@@ -21,7 +21,16 @@ export class OceanEngine {
   private intersectionObserver: IntersectionObserver;
   private disposed = false;
 
-  constructor(private canvas: HTMLCanvasElement, sharks?: SharkSpec[], solar?: SolarOptions) {
+  /**
+   * fastForward runs the whole scene that many times faster (dragons, camera tour, travel
+   * and orbits alike), to review a long session in a few minutes.
+   */
+  constructor(
+    private canvas: HTMLCanvasElement,
+    sharks?: SharkSpec[],
+    solar?: SolarOptions,
+    private fastForward = 1,
+  ) {
     // No fish in space; the dragons fly alone until comets arrive.
     this.world = new World(sharks, 0);
     this.renderer = new AsciiRenderer(canvas, solar);
@@ -53,6 +62,11 @@ export class OceanEngine {
     this.schedule();
   }
 
+  /** Seconds of scene time elapsed (faster than wall time when fast-forwarding). */
+  get time() {
+    return this.world.time;
+  }
+
   destroy() {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
@@ -82,16 +96,17 @@ export class OceanEngine {
   }
 
   private frame = (now: number) => {
-    const dt = Math.min(0.1, (now - this.last) / 1000);
+    const dt = Math.min(0.1, (now - this.last) / 1000) * this.fastForward;
     this.last = now;
     this.acc += dt;
     let steps = 0;
-    while (this.acc >= STEP && steps < MAX_STEPS) {
+    const maxSteps = MAX_STEPS * this.fastForward;
+    while (this.acc >= STEP && steps < maxSteps) {
       this.world.step(STEP);
       this.acc -= STEP;
       steps++;
     }
-    if (steps === MAX_STEPS) this.acc = 0;
+    if (steps === maxSteps) this.acc = 0;
     this.renderer.render(this.world, dt);
     this.raf = requestAnimationFrame(this.frame);
   };
