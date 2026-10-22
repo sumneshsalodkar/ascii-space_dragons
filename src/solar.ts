@@ -15,7 +15,8 @@
 import { TAU, angleDiff, clamp, rand, smoothstep } from "./math";
 
 export type PlanetName = "mercury" | "venus" | "earth" | "mars" | "jupiter" | "saturn" | "uranus" | "neptune";
-export type BodyName = PlanetName | "moon";
+export type SatelliteName = "io" | "europa" | "ganymede" | "callisto" | "titan" | "phobos" | "deimos";
+export type BodyName = PlanetName | "moon" | SatelliteName;
 export type Stop = PlanetName | "belt";
 
 /** Semi-major axis (AU), eccentricity, longitude of perihelion and mean longitude at J2000 (deg), period (days). */
@@ -52,7 +53,33 @@ const PHYSICAL: Record<BodyName, { radius: number; obliquity: number; poleLon: n
   saturn: { radius: 58232, obliquity: 26.73, poleLon: 79.5, day: 0.444 },
   uranus: { radius: 25362, obliquity: 97.77, poleLon: 257, day: -0.718 },
   neptune: { radius: 24622, obliquity: 28.32, poleLon: 319, day: 0.671 },
+  // Moons below are tidally locked: their day is their orbit.
+  io: { radius: 1822, obliquity: 0, poleLon: 0, day: 1.769 },
+  europa: { radius: 1561, obliquity: 0, poleLon: 0, day: 3.551 },
+  ganymede: { radius: 2634, obliquity: 0, poleLon: 0, day: 7.155 },
+  callisto: { radius: 2410, obliquity: 0, poleLon: 0, day: 16.689 },
+  titan: { radius: 2575, obliquity: 0, poleLon: 0, day: 15.945 },
+  phobos: { radius: 11, obliquity: 0, poleLon: 0, day: 0.3189 },
+  deimos: { radius: 6, obliquity: 0, poleLon: 0, day: 1.263 },
 };
+
+/**
+ * Moons other than our own, orbiting in their planet's equatorial plane.
+ * Distance is drawn in planet radii (compressed, like everything else);
+ * periods are real but slowed by MOON_SLOWDOWN, or Phobos would lap Mars in a second.
+ */
+const SATELLITES: Record<SatelliteName, { parent: PlanetName; distance: number; lumpy: boolean }> = {
+  io: { parent: "jupiter", distance: 1.9, lumpy: false },
+  europa: { parent: "jupiter", distance: 2.45, lumpy: false },
+  ganymede: { parent: "jupiter", distance: 3.1, lumpy: false },
+  callisto: { parent: "jupiter", distance: 3.9, lumpy: false },
+  titan: { parent: "saturn", distance: 3.0, lumpy: false },
+  phobos: { parent: "mars", distance: 1.8, lumpy: true },
+  deimos: { parent: "mars", distance: 2.7, lumpy: true },
+};
+const MOON_SLOWDOWN = 20;
+/** Moons are drawn at this fraction of their planet's size, by the square root of their true ratio. */
+const MOON_SIZE = 0.6;
 
 const BELT_INNER = 2.15;
 const BELT_OUTER = 3.3;
@@ -129,6 +156,10 @@ export interface Body {
   ref: [number, number, number];
   spin: number;
   visible: boolean;
+  /** Irregular silhouette (small captured moons), tumbling with the spin. */
+  lumpy: boolean;
+  /** Centre in the camera frame, px: x right, y away, z up. */
+  pos: [number, number, number];
 }
 
 export interface Asteroid {
@@ -147,6 +178,15 @@ export interface SolarOptions {
   speed?: number;
   /** Stay on the first stop. */
   hold?: boolean;
+  /** Seconds at each stop, instead of 5–10 minutes. */
+  dwell?: number;
+}
+
+/** A fixed starting angle per moon, so they don't all line up at J2000. */
+function hashAngle(name: string) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) | 0;
+  return ((h >>> 0) % 6283) / 1000;
 }
 
 /** Solve Kepler's equation and return heliocentric (x, y) in AU. */
@@ -172,6 +212,7 @@ export class SolarSystem {
   private days: number;
   private speed: number;
   private hold: boolean;
+  private dwell?: number;
   private width = 0;
   private height = 0;
   private rowHeight = 18;
@@ -190,8 +231,9 @@ export class SolarSystem {
     this.days = (Date.now() - J2000) / 86400000;
     this.speed = options.speed ?? 1;
     this.hold = options.hold ?? false;
+    this.dwell = options.dwell;
     this.stop = Math.max(0, STOPS.indexOf(options.focus ?? "earth"));
-    this.dwellLeft = rand(DWELL[0], DWELL[1]);
+    this.dwellLeft = this.nextDwell();
     this.bodies = (Object.keys(PHYSICAL) as BodyName[]).map((name) => ({
       name,
       x: 0,
@@ -203,6 +245,8 @@ export class SolarSystem {
       ref: [1, 0, 0],
       spin: 0,
       visible: false,
+      lumpy: name in SATELLITES && SATELLITES[name as SatelliteName].lumpy,
+      pos: [0, 0, 0],
     }));
     for (let i = 0; i < BELT_COUNT; i++) {
       // Denser toward the middle of the belt.
@@ -243,6 +287,10 @@ export class SolarSystem {
     this.place();
   }
 
+  private nextDwell() {
+    return this.dwell ?? rand(DWELL[0], DWELL[1]);
+  }
+
   private stopPose(i: number) {
     const s = STOPS[i];
     if (s === "belt") {
@@ -275,7 +323,7 @@ export class SolarSystem {
     this.fromAngle = this.camAngle;
     this.stop += this.direction;
     this.travel = TRAVEL;
-    this.dwellLeft = rand(DWELL[0], DWELL[1]);
+    this.dwellLeft = this.nextDwell();
   }
 
   /** Camera-frame point (px) to screen: x right, y away from the viewer, z up. */
@@ -299,35 +347,49 @@ export class SolarSystem {
     const sun = this.project(0, 0, 0);
     this.sunX = sun.sx;
     this.sunY = sun.sy;
-    let earth: Body | undefined;
-    let earthPos = { x: 0, y: 0 };
 
     for (const b of this.bodies) {
-      if (b.name === "moon") continue;
-      const h = heliocentric(ORBITS[b.name], this.days);
+      if (!(b.name in ORBITS)) continue;
+      const h = heliocentric(ORBITS[b.name as PlanetName], this.days);
       const r = this.logRadius(h.r);
       const ang = h.theta - this.camAngle;
-      const cx = r * Math.cos(ang);
-      const cy = r * Math.sin(ang);
-      this.setBody(b, cx, cy, 0);
-      if (b.name === "earth") {
-        earth = b;
-        earthPos = { x: cx, y: cy };
-      }
+      this.setBody(b, r * Math.cos(ang), r * Math.sin(ang), 0);
     }
+    const byName = (name: BodyName) => this.bodies.find((b) => b.name === name)!;
 
-    const moon = this.bodies.find((b) => b.name === "moon")!;
-    if (earth) {
+    const earth = byName("earth");
+    const moon = byName("moon");
+    {
       // Placed by the synodic month from a known new moon, so it sits where it really is relative to the Sun.
-      const sunAngle = Math.atan2(-earthPos.y, -earthPos.x);
+      const sunAngle = Math.atan2(-earth.pos[1], -earth.pos[0]);
       const synodic = 29.5306;
       // Days since the new moon of 6 Jan 2000, 18:14 UTC.
       const sinceNew = ((((this.days - 5.26) % synodic) + synodic) % synodic) / synodic;
       const ang = sunAngle + sinceNew * TAU;
       const d = MOON_DISTANCE * earth.r;
-      this.setBody(moon, earthPos.x + d * Math.cos(ang), earthPos.y + d * Math.sin(ang), 0);
+      this.setBody(moon, earth.pos[0] + d * Math.cos(ang), earth.pos[1] + d * Math.sin(ang), 0);
       // Tidally locked: it turns once per orbit, keeping one face toward Earth.
       moon.spin = ang + this.camAngle;
+    }
+
+    for (const name of Object.keys(SATELLITES) as SatelliteName[]) {
+      const sat = SATELLITES[name];
+      const m = byName(name);
+      const parent = byName(sat.parent);
+      // Orbit in the parent's equatorial plane, measured from the equinox direction.
+      const p = parent.pole;
+      const rd = parent.ref[0] * p[0] + parent.ref[1] * p[1] + parent.ref[2] * p[2];
+      let e1 = [parent.ref[0] - rd * p[0], parent.ref[1] - rd * p[1], parent.ref[2] - rd * p[2]];
+      const el = Math.hypot(e1[0], e1[1], e1[2]) || 1;
+      e1 = [e1[0] / el, e1[1] / el, e1[2] / el];
+      const e2 = [p[1] * e1[2] - p[2] * e1[1], p[2] * e1[0] - p[0] * e1[2], p[0] * e1[1] - p[1] * e1[0]];
+      const ang = (TAU * this.days) / (PHYSICAL[name].day * MOON_SLOWDOWN) + hashAngle(name);
+      const d = sat.distance * parent.r;
+      const c = Math.cos(ang) * d;
+      const s = Math.sin(ang) * d;
+      this.setBody(m, parent.pos[0] + c * e1[0] + s * e2[0], parent.pos[1] + c * e1[1] + s * e2[1], parent.pos[2] + c * e1[2] + s * e2[2]);
+      m.r = Math.max(this.rowHeight * 0.55, parent.r * MOON_SIZE * Math.sqrt(PHYSICAL[name].radius / PHYSICAL[sat.parent].radius));
+      m.spin = ang;
     }
 
     for (const b of this.bodies) {
@@ -339,6 +401,7 @@ export class SolarSystem {
   private setBody(b: Body, x: number, y: number, z: number) {
     const p = this.project(x, y, z);
     const phys = PHYSICAL[b.name];
+    b.pos = [x, y, z];
     b.x = p.sx;
     b.y = p.sy;
     b.depth = p.depth;

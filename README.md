@@ -17,8 +17,8 @@ npm install && npm run dev
 
 Debug URL parameters: `?focus=saturn` starts the camera at a stop (`earth`,
 `mars`, `belt`, `jupiter`, `saturn`, `uranus`, `neptune`), `?speed=200` runs
-the clock faster, `?hold` keeps the camera on that stop, and `?sharks=` hides
-the sharks.
+the clock faster, `?hold` keeps the camera on that stop, `?dwell=10` moves on
+after 10 seconds instead of 5–10 minutes, and `?sharks=` hides the sharks.
 
 ## What's real and what's scaled
 
@@ -30,8 +30,16 @@ the sharks.
   is fixed relative to the viewer so its rings always show open; its real axis
   leaves them near edge-on for years at a time, as they are now.
 - Scaled for the screen: distance from the Sun is logarithmic, sizes are
-  compressed, the Moon sits much closer to Earth than it really does, and
-  spin is slowed 30× so fast rotators don't flicker.
+  compressed, moons sit much closer to their planets than they really do,
+  spin is slowed 30× and other planets' moons orbit 20× slower, so nothing
+  flickers or races.
+
+## Credits
+
+Planet shading and see-through rings follow
+[cosmos.js](https://github.com/mattsaund/cosmos.js) by Matthew Saunders (MIT).
+Directional edge glyphs and the warm/cool rim follow
+[ASCII Forge](https://github.com/mokn/ascii-forge) (MIT).
 
 ## Source and license
 

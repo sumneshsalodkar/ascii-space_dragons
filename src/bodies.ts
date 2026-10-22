@@ -1,24 +1,30 @@
 /**
- * Rasterises the planets, the Moon and Saturn's rings into ASCII cells, the
- * same way the sharks are drawn: fully covered cells become a shaded block
- * with a glyph, partly covered cells a light edge glyph.
+ * Rasterises the planets, moons and Saturn's rings into ASCII cells, the same
+ * way the sharks are drawn: fully covered cells become a shaded block with a
+ * glyph, partly covered cells a single edge glyph.
  *
- * Each sample is an orthographic ray from the viewer. It hits the sphere, the
- * ring plane, or neither. Sphere points take a soft key light with limb
- * darkening, so every disc reads in full, and planets with air get a
- * glowing rim. Saturn's rings pass in front of and behind the planet.
+ * Each sample is an orthographic ray from the viewer. Sphere points take a
+ * soft key light with limb darkening, so every disc reads in full. Rings are a
+ * translucent sheet composited over whatever lies behind them, with density
+ * clumps that wind up as they orbit (inner material faster, as in Kepler).
+ * Shading and ring compositing follow cosmos.js by Matthew Saunders (MIT);
+ * directional edge glyphs and the warm/cool rim follow ASCII Forge (MIT).
  */
-import { clamp, hash3 } from "./math";
+import { clamp, hash3, noise3 } from "./math";
 import { COS_E, SIN_E, type Asteroid, type Body, type BodyName, type SolarSystem } from "./solar";
 import { RING_RGB, ringDensity, surface } from "./surfaces";
 
-const SKIN_RAMP = ":;t%SX8#@";
-const EDGE_HEAVY = ":;";
-const EDGE_LIGHT = ".',`";
-const RING_GLYPHS = "=-~";
+/** Candidate glyphs; sorted at runtime by how much ink each one actually puts down in the font. */
+const RAMP_CANDIDATES = " .:-=+*#%@";
+/** Edge glyphs by the direction of the rim: horizontal, falling, vertical, rising (screen y down). */
+const EDGE_GLYPHS = ["-", "\\", "|", "/"];
 const SUBSAMPLES = [0.25, 0.3, 0.75, 0.3, 0.25, 0.72, 0.75, 0.72];
 /** Overall brightness, kept below full so planets sit behind text in dark mode. */
 const GAIN = 0.92;
+/** Light on the side turned away from the key light. */
+const AMBIENT = 0.3;
+/** How far a lumpy body's silhouette strays from a circle, as a fraction of its radius. */
+const LUMP = 0.28;
 
 /** Atmosphere tint for the rim of bodies that have air. */
 const ATMOSPHERE: Partial<Record<BodyName, [number, number, number]>> = {
@@ -26,6 +32,19 @@ const ATMOSPHERE: Partial<Record<BodyName, [number, number, number]>> = {
   venus: [244, 224, 176],
   uranus: [176, 232, 242],
   neptune: [118, 156, 255],
+  titan: [230, 170, 90],
+};
+
+/** Colour of each planet's faint halo. */
+const HALO: Partial<Record<BodyName, [number, number, number]>> = {
+  mercury: [150, 140, 130],
+  venus: [240, 220, 170],
+  earth: [110, 160, 255],
+  mars: [210, 110, 70],
+  jupiter: [220, 190, 150],
+  saturn: [228, 206, 150],
+  uranus: [170, 225, 235],
+  neptune: [100, 140, 240],
 };
 
 const FLAG_BLOCK = 1;
@@ -39,10 +58,14 @@ const RIGHT: V3 = [1, 0, 0];
 const UP: V3 = [0, SIN_E, COS_E];
 const TO_VIEWER: V3 = [0, -COS_E, SIN_E];
 
-const enum Hit {
-  None,
-  Sphere,
-  Ring,
+/** What one ray found. */
+interface Sample {
+  /** Hits the body's surface; its normal is in n. */
+  sphere: boolean;
+  /** Translucent ring coverage in front of anything else, 0–1. */
+  ring: number;
+  /** Ring brightness at that point (lit, shadowed), 0–1. */
+  ringLight: number;
 }
 
 export class BodyLayer {
@@ -54,11 +77,15 @@ export class BodyLayer {
   private rows = 0;
   private cw = 12;
   private ch = 18;
+  /** Glyphs ordered from least to most ink. */
+  private ramp = RAMP_CANDIDATES;
+  private time = 0;
 
-  // Scratch from sample(), to avoid allocating per sample.
+  // Scratch, to avoid allocating per sample.
   private n: V3 = [0, 0, 1];
-  private q: V3 = [0, 0, 0];
-  private ringQ: V3 = [0, 0, 0];
+  private s: Sample = { sphere: false, ring: 0, ringLight: 0 };
+  private e1: V3 = [1, 0, 0];
+  private e2: V3 = [0, 1, 0];
 
   resize(cols: number, rows: number, cw: number, ch: number) {
     this.cols = cols;
@@ -72,180 +99,273 @@ export class BodyLayer {
     this.glyph = new Uint16Array(n);
   }
 
-  rasterize(solar: SolarSystem, days: number) {
+  /**
+   * Order the ramp by measured ink coverage in the font that will draw it, so
+   * shading steps are evenly dark rather than mottled (an "i" can read lighter
+   * than a "=" in one face and darker in another).
+   */
+  measureRamp(font: string) {
+    const size = 32;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const g = canvas.getContext("2d", { willReadFrequently: true });
+    if (!g) return;
+    g.font = `600 ${size * 0.8}px ${font}`;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    const ink = (ch: string) => {
+      g.clearRect(0, 0, size, size);
+      g.fillStyle = "#fff";
+      g.fillText(ch, size / 2, size / 2);
+      const data = g.getImageData(0, 0, size, size).data;
+      let sum = 0;
+      for (let i = 3; i < data.length; i += 4) sum += data[i];
+      return sum;
+    };
+    this.ramp = [...RAMP_CANDIDATES]
+      .map((ch) => ({ ch, ink: ink(ch) }))
+      .sort((a, b) => a.ink - b.ink)
+      .map((e) => e.ch)
+      .join("");
+  }
+
+  rasterize(solar: SolarSystem, t: number) {
+    this.time = t;
     this.flag.fill(0);
     const order = solar.bodies.filter((b) => b.visible).sort((a, b) => b.depth - a.depth);
-    for (const b of order) this.rasterizeBody(b, days);
+    for (const b of order) this.rasterizeBody(b);
   }
 
-  /** Classify one screen point (px offset from the centre, y down) against body b. */
-  private sample(b: Body, px: number, py: number): Hit {
-    const u = px / b.r;
-    const w = -py / b.r;
-    const p0: V3 = [u * RIGHT[0], w * UP[1], w * UP[2]];
+  /** The silhouette radius toward screen direction (px, py), in body radii: 1 unless lumpy. */
+  private silhouette(b: Body, px: number, py: number) {
+    if (!b.lumpy) return 1;
+    // Lumps turn with the spin, so the rock tumbles.
+    const a = Math.atan2(py, px) + b.spin;
+    const seed = b.name === "phobos" ? 3 : 4;
+    return 1 + LUMP * (noise3(Math.cos(a) * 1.3 + 7, Math.sin(a) * 1.3, b.spin * 0.15, seed) - 0.5) * 2;
+  }
+
+  /** Cast one ray at screen offset (px, py) from the centre, y down. Fills this.s and this.n. */
+  private sample(b: Body, px: number, py: number): Sample {
+    const s = this.s;
+    s.sphere = false;
+    s.ring = 0;
+    const rad = this.silhouette(b, px, py);
+    const u = px / (b.r * rad);
+    const w = -py / (b.r * rad);
     const d2 = u * u + w * w;
-    const onSphere = d2 < 1;
-    const k = onSphere ? Math.sqrt(1 - d2) : 0;
-    if (b.name === "saturn") {
-      const denom = dot(TO_VIEWER, b.pole);
-      if (Math.abs(denom) > 1e-4) {
-        const t = -dot(p0, b.pole) / denom;
-        const q = this.q;
-        q[0] = p0[0] + t * TO_VIEWER[0];
-        q[1] = p0[1] + t * TO_VIEWER[1];
-        q[2] = p0[2] + t * TO_VIEWER[2];
-        // A ring point hides the planet only when it is nearer than the planet's front surface.
-        if (ringDensity(Math.hypot(q[0], q[1], q[2])) > 0 && (!onSphere || t > k)) return Hit.Ring;
-      }
+    let k = -1e9;
+    if (d2 < 1) {
+      k = Math.sqrt(1 - d2);
+      s.sphere = true;
+      const n = this.n;
+      n[0] = u * RIGHT[0];
+      n[1] = w * UP[1] + k * TO_VIEWER[1];
+      n[2] = w * UP[2] + k * TO_VIEWER[2];
     }
-    if (!onSphere) return Hit.None;
-    const n = this.n;
-    n[0] = p0[0] + k * TO_VIEWER[0];
-    n[1] = p0[1] + k * TO_VIEWER[1];
-    n[2] = p0[2] + k * TO_VIEWER[2];
-    return Hit.Sphere;
+    if (b.name === "saturn") this.sampleRing(b, px / b.r, -py / b.r, k);
+    return s;
   }
 
-  /** Put the sphere point under (px, py) in this.n, ignoring the rings. */
-  private sphereAt(b: Body, px: number, py: number) {
-    const u = px / b.r;
-    const w = -py / b.r;
-    const d2 = u * u + w * w;
-    if (d2 >= 1) return false;
-    const k = Math.sqrt(1 - d2);
-    this.n[0] = u;
-    this.n[1] = w * UP[1] - k * COS_E;
-    this.n[2] = w * UP[2] + k * SIN_E;
-    return true;
+  /** Ring sheet under the ray at screen offset (u, w) in planet radii; visible only in front of the surface at depth k. */
+  private sampleRing(b: Body, u: number, w: number, k: number) {
+    const p = b.pole;
+    const denom = dot(TO_VIEWER, p);
+    if (Math.abs(denom) < 0.04) return;
+    const p0y = w * UP[1];
+    const p0z = w * UP[2];
+    const t = -(u * p[0] + p0y * p[1] + p0z * p[2]) / denom;
+    if (t < k) return;
+    const qx = u;
+    const qy = p0y + t * TO_VIEWER[1];
+    const qz = p0z + t * TO_VIEWER[2];
+    const rho = Math.hypot(qx, qy, qz);
+    const density = ringDensity(rho);
+    if (density <= 0) return;
+    // Density clumps around the ring, sheared by orbital speed (∝ rho^-1.5) so they wind up over time.
+    const { e1, e2 } = this;
+    const phi = Math.atan2(qx * e2[0] + qy * e2[1] + qz * e2[2], qx * e1[0] + qy * e1[1] + qz * e1[2]);
+    const swirl = phi - this.time * 0.05 * Math.pow(rho, -1.5);
+    const clumps = 0.72 + 0.28 * (0.62 * Math.sin(swirl * 2 + 0.4) + 0.38 * Math.sin(swirl * 5 - 1.1));
+    // Seen closer to edge-on, light passes through more ring, so it looks denser.
+    const s = this.s;
+    s.ring = clamp(density * clumps * (0.6 + 0.4 * (1 - Math.abs(denom))), 0, 1);
+    // The planet's own shadow falls across the rings behind it.
+    const L = b.light;
+    const along = qx * L[0] + qy * L[1] + qz * L[2];
+    const off = Math.hypot(qx - along * L[0], qy - along * L[1], qz - along * L[2]);
+    s.ringLight = along < 0 && off < 1 ? 0.18 : 0.88;
   }
 
-  private rasterizeBody(b: Body, days: number) {
+  private rasterizeBody(b: Body) {
     const { cw, ch, cols, rows } = this;
-    const reach = b.r * (b.name === "saturn" ? 2.3 : 1.02);
+    const reach = b.r * (b.name === "saturn" ? 2.3 : b.lumpy ? 1 + LUMP : 1.02);
     const c0 = Math.max(0, Math.floor((b.x - reach) / cw));
     const c1 = Math.min(cols - 1, Math.floor((b.x + reach) / cw));
     const r0 = Math.max(0, Math.floor((b.y - reach) / ch));
     const r1 = Math.min(rows - 1, Math.floor((b.y + reach) / ch));
+    this.frame(b);
+    const air = ATMOSPHERE[b.name];
+    // The key light's direction on screen (y up), for the warm/cool rim.
+    const lx = dot(b.light, RIGHT);
+    const ly = dot(b.light, UP);
+    const ll = Math.hypot(lx, ly) || 1;
 
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
         const x = c * cw - b.x;
         const y = r * ch - b.y;
         let hits = 0;
-        let ringHit = false;
+        let ringOnly = 0;
+        let ringOnlyLight = 0;
         for (let k = 0; k < SUBSAMPLES.length; k += 2) {
-          const h = this.sample(b, x + SUBSAMPLES[k] * cw, y + SUBSAMPLES[k + 1] * ch);
-          if (h !== Hit.None) hits++;
-          if (h === Hit.Ring && !ringHit) {
-            ringHit = true;
-            this.ringQ[0] = this.q[0];
-            this.ringQ[1] = this.q[1];
-            this.ringQ[2] = this.q[2];
+          const s = this.sample(b, x + SUBSAMPLES[k] * cw, y + SUBSAMPLES[k + 1] * ch);
+          if (s.sphere || s.ring > 0.03) hits++;
+          if (!s.sphere && s.ring > ringOnly) {
+            ringOnly = s.ring;
+            ringOnlyLight = s.ringLight;
           }
         }
-        const center = this.sample(b, x + cw / 2, y + ch / 2);
-        if (center !== Hit.None) hits++;
+        const px = x + cw / 2;
+        const py = y + ch / 2;
+        const s = this.sample(b, px, py);
+        const centreHit = s.sphere || s.ring > 0.03;
+        if (centreHit) hits++;
         if (hits === 0) continue;
         const coverage = hits / 5;
         const i = r * cols + c;
 
-        if (center === Hit.Ring) {
-          if (this.ringCell(b, i, c, r, coverage, this.q)) continue;
-          // Too faint to show (a gap): draw whatever lies behind it.
-          const px = x + cw / 2;
-          const py = y + ch / 2;
-          if (Math.hypot(px, py) >= b.r || !this.sphereAt(b, px, py)) continue;
-        } else if (center === Hit.None && ringHit) {
-          // Rings thinner than a cell still show as a faint line.
-          this.ringCell(b, i, c, r, coverage, this.ringQ);
-          continue;
-        }
-        if (center === Hit.None && !ringHit) {
-          // Silhouette edge: light the rim point nearest the cell centre.
-          const px = x + cw / 2;
-          const py = y + ch / 2;
-          const len = Math.hypot(px, py) || 1;
-          if (this.sample(b, (px / len) * b.r * 0.98, (py / len) * b.r * 0.98) !== Hit.Sphere) continue;
-        }
-        let [cr, cg, cb] = this.shade(b, days);
-        const air = ATMOSPHERE[b.name];
-        if (center !== Hit.None && coverage >= 0.6) {
-          // Air thickens toward the limb.
-          const facing = dot(this.n, TO_VIEWER);
-          if (air && facing < 0.45) {
-            const a = 0.45 * (1 - facing / 0.45);
-            cr += (air[0] * GAIN - cr) * a;
-            cg += (air[1] * GAIN - cg) * a;
-            cb += (air[2] * GAIN - cb) * a;
+        // What lies under the cell centre; when it misses, the strongest ring sample or the nearest rim point.
+        let sphere = s.sphere;
+        let ring = s.ring;
+        let ringLight = s.ringLight;
+        if (!centreHit) {
+          if (ringOnly > 0.03) {
+            sphere = false;
+            ring = ringOnly;
+            ringLight = ringOnlyLight;
+          } else {
+            const len = Math.hypot(px, py) || 1;
+            const rim = this.silhouette(b, px, py) * b.r * 0.97;
+            sphere = this.sample(b, (px / len) * rim, (py / len) * rim).sphere;
+            ring = 0;
           }
+        }
+        let cr = 0;
+        let cg = 0;
+        let cb = 0;
+        if (sphere) [cr, cg, cb] = this.shade(b, air);
+        if (ring > 0) {
+          // Translucent: the ring tints whatever is behind it in proportion to its density.
+          const v = ringLight * GAIN;
+          cr = RING_RGB[0] * v * ring + cr * (1 - ring);
+          cg = RING_RGB[1] * v * ring + cg * (1 - ring);
+          cb = RING_RGB[2] * v * ring + cb * (1 - ring);
+        }
+        const lum = (0.3 * cr + 0.59 * cg + 0.11 * cb) / 255;
+
+        if (centreHit && coverage >= 0.6 && lum > 0.035) {
           this.flag[i] = FLAG_BLOCK;
           this.fill[i] = pack(cr, cg, cb);
-          const lum = (0.3 * cr + 0.59 * cg + 0.11 * cb) / 255;
-          const jitter = Math.floor(hash3(c, r, 5) * 3) - 1;
-          this.glyph[i] = SKIN_RAMP.charCodeAt(clamp(Math.floor((1 - lum * 1.25) * 8.99) + jitter, 0, SKIN_RAMP.length - 1));
-          // Glyphs a shade darker than the block, so the texture shows without turning to noise.
-          this.ink[i] = pack(cr * 0.62, cg * 0.62, cb * 0.62);
-        } else {
+          // Dark glyphs on the block: little ink where it is bright, dense ink in shadow.
+          const idx = clamp(Math.round((1 - lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1);
+          // A rare glint on bright skin, as the sharks shimmer.
+          const tick = Math.floor(this.time * 1.2 + hash3(c, r, 11) * 7);
+          if (lum > 0.45 && hash3(c, r, tick) < 0.012) {
+            this.glyph[i] = 42; // "*"
+            this.ink[i] = pack(250, 248, 240);
+          } else {
+            this.glyph[i] = this.ramp.charCodeAt(idx);
+            this.ink[i] = pack(cr * 0.55, cg * 0.55, cb * 0.55);
+          }
+        } else if (lum > 0.02) {
           this.flag[i] = FLAG_GLYPH;
-          const set = coverage >= 0.5 ? EDGE_HEAVY : EDGE_LIGHT;
-          this.glyph[i] = set.charCodeAt(Math.floor(hash3(c, r, 3) * set.length));
-          const k = 0.55 + 0.45 * coverage;
-          // The rim of a planet with air glows in its atmosphere's colour.
-          const [er, eg, eb] = air ? [air[0] * GAIN * 0.85, air[1] * GAIN * 0.85, air[2] * GAIN * 0.85] : [cr, cg, cb];
-          this.ink[i] = pack(er * k, eg * k, eb * k);
+          if (sphere && ring <= 0) {
+            // Rim: a stroke along the outline's direction, warm where it faces the light, cool where it turns away.
+            const len = Math.hypot(px, py) || 1;
+            const tangent = Math.atan2(py, px) + Math.PI / 2;
+            const dir = ((Math.round(tangent / (Math.PI / 4)) % 4) + 4) % 4;
+            this.glyph[i] = EDGE_GLYPHS[dir].charCodeAt(0);
+            const k = 0.55 + 0.45 * coverage;
+            if (air) {
+              this.ink[i] = pack(air[0] * GAIN * 0.85 * k, air[1] * GAIN * 0.85 * k, air[2] * GAIN * 0.85 * k);
+            } else {
+              const facing = (px / len) * (lx / ll) - (py / len) * (ly / ll);
+              const warm = Math.max(0, facing);
+              const cool = Math.max(0, -facing);
+              this.ink[i] = pack((cr + 40 * warm) * k, (cg + 18 * warm) * k, (cb + 36 * cool) * k);
+            }
+          } else {
+            // Ring seen thinner than a cell, or its faint edge.
+            this.glyph[i] = (lum > 0.12 ? "-:" : ".'").charCodeAt(Math.floor(hash3(c, r, 9) * 2));
+            const k = Math.min(1.6, 0.5 / Math.max(lum, 0.05));
+            this.ink[i] = pack(cr * k, cg * k, cb * k);
+          }
         }
       }
     }
   }
 
-  /** Colour at the last sphere sample (this.n), under the key light. */
-  private shade(b: Body, days: number): [number, number, number] {
-    const n = this.n;
-    const L = b.light;
-    const diffuse = Math.max(0, dot(n, L));
-    // A soft fill keeps the far side of the disc readable; limb darkening rounds it.
-    const facing = Math.max(0, dot(n, TO_VIEWER));
-    const light = (0.4 + 0.6 * Math.pow(diffuse, 0.9)) * (0.68 + 0.32 * Math.sqrt(facing));
-
-    // Into the body's own frame: z on the spin axis, x anchored to the equinox, turned by the spin.
+  /** The body's surface frame: z on the spin axis, x anchored to the equinox. Also the ring plane's axes. */
+  private frame(b: Body) {
     const p = b.pole;
     const rd = dot(b.ref, p);
-    let e1: V3 = [b.ref[0] - rd * p[0], b.ref[1] - rd * p[1], b.ref[2] - rd * p[2]];
+    const e1 = this.e1;
+    e1[0] = b.ref[0] - rd * p[0];
+    e1[1] = b.ref[1] - rd * p[1];
+    e1[2] = b.ref[2] - rd * p[2];
     const el = Math.hypot(e1[0], e1[1], e1[2]) || 1;
-    e1 = [e1[0] / el, e1[1] / el, e1[2] / el];
-    const e2: V3 = [p[1] * e1[2] - p[2] * e1[1], p[2] * e1[0] - p[0] * e1[2], p[0] * e1[1] - p[1] * e1[0]];
-    const bx = dot(n, e1);
-    const by = dot(n, e2);
-    const bz = dot(n, p);
-    const cs = Math.cos(b.spin);
-    const sn = Math.sin(b.spin);
-    const s = surface(b.name, bx * cs + by * sn, -bx * sn + by * cs, bz, days);
-    const g = light * GAIN;
-    return [s.rgb[0] * g, s.rgb[1] * g, s.rgb[2] * g];
+    e1[0] /= el;
+    e1[1] /= el;
+    e1[2] /= el;
+    const e2 = this.e2;
+    e2[0] = p[1] * e1[2] - p[2] * e1[1];
+    e2[1] = p[2] * e1[0] - p[0] * e1[2];
+    e2[2] = p[0] * e1[1] - p[1] * e1[0];
   }
 
-  /** Draw one ring cell; false when the ring there is too faint to show. */
-  private ringCell(b: Body, i: number, c: number, r: number, coverage: number, q: V3) {
-    const rho = Math.hypot(q[0], q[1], q[2]);
-    // The rings catch the key light by its angle to the ring plane.
-    const lit = 0.45 + 0.55 * clamp(Math.abs(dot(b.light, b.pole)) * 2, 0, 1);
-    const bright = ringDensity(rho) * lit * GAIN;
-    const key = hash3(Math.round(rho * 60), 1, 2);
-    if (coverage >= 0.6 && bright > 0.3) {
-      this.flag[i] = FLAG_BLOCK;
-      this.fill[i] = pack(RING_RGB[0] * bright * 0.8, RING_RGB[1] * bright * 0.8, RING_RGB[2] * bright * 0.8);
-      this.glyph[i] = RING_GLYPHS.charCodeAt(Math.floor(key * RING_GLYPHS.length));
-      this.ink[i] = pack(RING_RGB[0] * bright * 0.45, RING_RGB[1] * bright * 0.45, RING_RGB[2] * bright * 0.45);
-      return true;
+  /** Colour at the last sphere sample (this.n), under the key light. */
+  private shade(b: Body, air: [number, number, number] | undefined): [number, number, number] {
+    const n = this.n;
+    const lum = Math.max(0, dot(n, b.light));
+    const facing = Math.max(0, dot(n, TO_VIEWER));
+    // Softened Lambert keeps mid-tones for the ramp to spend its steps on; limb darkening rounds the disc.
+    let light = AMBIENT + (1 - AMBIENT) * lum * (0.45 + 0.55 * lum);
+    light *= 0.58 + 0.42 * facing;
+
+    const bx = dot(n, this.e1);
+    const by = dot(n, this.e2);
+    const bz = dot(n, b.pole);
+    const cs = Math.cos(b.spin);
+    const sn = Math.sin(b.spin);
+    const s = surface(b.name, bx * cs + by * sn, -bx * sn + by * cs, bz, this.time);
+    const g = light * GAIN;
+    let cr = s.rgb[0] * g;
+    let cg = s.rgb[1] * g;
+    let cb = s.rgb[2] * g;
+    if (air && facing < 0.45) {
+      // Air thickens toward the limb.
+      const a = 0.45 * (1 - facing / 0.45);
+      cr += (air[0] * GAIN - cr) * a;
+      cg += (air[1] * GAIN - cg) * a;
+      cb += (air[2] * GAIN - cb) * a;
     }
-    if (bright > 0.02) {
-      this.flag[i] = FLAG_GLYPH;
-      this.glyph[i] = (bright > 0.2 ? "-:" : ".'").charCodeAt(Math.floor(hash3(c, r, 9) * 2));
-      const k = Math.min(1, bright * 1.6);
-      this.ink[i] = pack(RING_RGB[0] * k, RING_RGB[1] * k, RING_RGB[2] * k);
-      return true;
+    return [cr, cg, cb];
+  }
+
+  /** A faint halo behind each planet, drawn before the cells so it only shows around the edge. */
+  drawHalos(ctx: CanvasRenderingContext2D, solar: SolarSystem) {
+    for (const b of solar.bodies) {
+      const color = HALO[b.name];
+      if (!b.visible || !color) continue;
+      const reach = b.r * 1.45;
+      const g = ctx.createRadialGradient(b.x, b.y, b.r * 0.9, b.x, b.y, reach);
+      g.addColorStop(0, `rgba(${color[0]},${color[1]},${color[2]},0.09)`);
+      g.addColorStop(1, `rgba(${color[0]},${color[1]},${color[2]},0)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(b.x - reach, b.y - reach, reach * 2, reach * 2);
     }
-    return false;
   }
 
   /** Draw the asteroid belt as dim specks, behind the bodies and anything in skip(). */
@@ -277,8 +397,10 @@ export class BodyLayer {
         ctx.fillStyle = unpack(this.fill[i]);
         ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
       }
+      const glyph = this.glyph[i];
+      if (glyph === 32) continue;
       ctx.fillStyle = unpack(this.ink[i]);
-      ctx.fillText(String.fromCharCode(this.glyph[i]), x + cw / 2, y + ch / 2 + 1);
+      ctx.fillText(String.fromCharCode(glyph), x + cw / 2, y + ch / 2 + 1);
     }
   }
 }

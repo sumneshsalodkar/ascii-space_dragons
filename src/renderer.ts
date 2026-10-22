@@ -364,6 +364,7 @@ export class AsciiRenderer {
 
   setFontFamily(family: string) {
     if (family) this.fontFamily = family;
+    this.bodies.measureRamp(this.fontFamily);
   }
 
   resize(width: number, height: number, dpr: number) {
@@ -439,6 +440,7 @@ export class AsciiRenderer {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     this.drawSunGlow();
+    this.bodies.drawHalos(ctx, this.solar);
     this.markFish(world);
     this.drawDust(t);
     this.drawDots(t);
