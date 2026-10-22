@@ -16,7 +16,8 @@
 import { angleDiff, clamp, current, rand, randInt, TAU } from "./math";
 import { pickSpecies, SPECIES } from "./species";
 
-export const SHARK_NODES = 20;
+/** Spine joints; enough that a long tail sways in a smooth curve rather than in steps. */
+export const SHARK_NODES = 32;
 
 export type DragonKind = "crimson" | "emerald" | "violet" | "gold";
 export type SharkKind = "classic" | "hammerhead" | "zebra" | "tiger" | "greathammer" | "mako" | "thresher" | "nurse" | DragonKind;
@@ -164,8 +165,8 @@ export class World {
     this.sharks = [];
     for (let i = 0; i < sharkCount; i++) {
       const { kind, size } = this.sharkSpecs[i];
-      // Dragons are a little shorter than sharks; their wings make up the width.
-      const length = baseLength * size * (DRAGON_KINDS.has(kind) ? 0.88 : 1);
+      // Dragons are drawn larger than sharks, so a face fits in a head about 5 cells across.
+      const length = baseLength * size * (DRAGON_KINDS.has(kind) ? 1.15 : 1);
       const orbitRadius = minSide * rand(0.28, 0.4);
       const a = (i / sharkCount) * TAU + rand(-0.4, 0.4);
       const orbitDir: 1 | -1 = i % 2 === 0 ? 1 : -1;
@@ -598,7 +599,8 @@ export class World {
       // Follow-the-leader spine, with a stiffness limit per joint so the
       // body bends into a C at most and never folds back on itself.
       const seg = L / (SHARK_NODES - 1);
-      const maxBend = 0.16;
+      // Per-joint bend limit, scaled so the whole body bends as far as the original 20-joint shark.
+      const maxBend = (0.16 * 19) / (SHARK_NODES - 1);
       let prevAngle = sh.heading + Math.PI;
       for (let k = 1; k < SHARK_NODES; k++) {
         const px = nodes[(k - 1) * 2];

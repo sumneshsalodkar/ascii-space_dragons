@@ -22,27 +22,26 @@ export const SHOULDER = 0.27;
 export function dragonHalfWidth(s: number) {
   if (s < 0.03) return 0.03 + (0.025 * s) / 0.03; // snout
   if (s < 0.11) return 0.055 + 0.01 * Math.sin(((s - 0.03) / 0.08) * Math.PI); // skull and jaw
-  if (s < 0.135) return 0.055 - (0.021 * (s - 0.11)) / 0.025; // throat
-  if (s < 0.22) return 0.034 + (0.01 * (s - 0.135)) / 0.085; // neck
-  if (s < 0.5) return 0.044 + 0.042 * Math.sin(((s - 0.22) / 0.28) * Math.PI); // chest and belly
-  if (s < 0.57) return 0.044 - (0.006 * (s - 0.5)) / 0.07; // hips
-  if (s < 0.9) return 0.038 - (0.026 * (s - 0.57)) / 0.33; // tail
-  return 0.012 + 0.033 * spade(s); // spade at the tip
+  if (s < 0.135) return 0.055 - (0.009 * (s - 0.11)) / 0.025; // throat
+  if (s < 0.22) return 0.046 + (0.004 * (s - 0.135)) / 0.085; // neck: about 0.7 of the skull
+  if (s < 0.5) return 0.05 + 0.036 * Math.sin(((s - 0.22) / 0.28) * Math.PI); // chest and belly
+  if (s < 0.57) return 0.05 - (0.012 * (s - 0.5)) / 0.07; // hips
+  // Tail: a quadratic taper that keeps the base full, down to a floor of about 15% of the chest.
+  const t = Math.min(1, (s - 0.57) / 0.41);
+  return 0.013 + 0.025 * (1 - t * t);
 }
 
-/** 0 → 1 → 0 across the tail's spade, peaking a little past its middle. */
-function spade(s: number) {
-  const k = (s - 0.9) / 0.1;
-  return Math.sin(k * Math.PI) * (k < 0.6 ? k / 0.6 : 1);
-}
-
-/** The least half-width, in cells, each part may shrink to on a small screen. */
+/**
+ * The least half-width, in cells, each part may shrink to on a small screen:
+ * a skull at least 4 cells wide, a neck about 0.7 of it (argonaut's lizard),
+ * and a tail that never drops under about 1.5 cells across.
+ */
 function minHalfCells(s: number) {
-  if (s < 0.03) return 0.9 + (0.6 * s) / 0.03;
-  if (s < 0.11) return 1.5;
-  if (s < 0.135) return 1.5 - (0.7 * (s - 0.11)) / 0.025;
-  if (s < 0.9) return 0.8 - (0.25 * Math.max(0, s - 0.57)) / 0.33;
-  return 0.55 + 1.0 * spade(s);
+  if (s < 0.03) return 1.2 + (0.8 * s) / 0.03;
+  if (s < 0.11) return 2.0;
+  if (s < 0.135) return 2.0 - (0.6 * (s - 0.11)) / 0.025;
+  if (s < 0.57) return 1.4;
+  return 1.4 - (0.65 * Math.min(1, (s - 0.57) / 0.41));
 }
 
 /** Half-width in px of the body at s, for a dragon of length L on a grid of cell px. */
@@ -103,6 +102,10 @@ export const enum Part {
   Leg,
   Nostril,
   Brow,
+  /** Pale tooth line along the jaw. */
+  Jaw,
+  /** Bone-coloured spikes, barbs and claws. */
+  Spike,
 }
 
 export interface DragonHit {
@@ -152,25 +155,50 @@ export function sampleDragonBody(s: number, a: number, L: number, cell: number, 
     // Rounded back, lit from the top-left, flanks and belly falling into shadow.
     out.shade = 0.62 - across * across * 0.42 + facing * across * 0.26;
     const eyeU = EYE_S * L;
-    if (Math.abs(u - eyeU) < 0.55 * cell && across > 0.4 && across < 0.95) {
-      // One bright ember cell each side; a closed eye is just a dark slit.
-      out.part = blink ? Part.Body : Part.Eye;
-      out.shade = blink ? 0.12 : 1;
-    } else if (u > eyeU + 0.55 * cell && u < eyeU + 1.5 * cell && across > 0.35) {
-      // Brow ridge over the eyes.
+    if (u > eyeU + 0.55 * cell && u < eyeU + 1.5 * cell && across > 0.35) {
+      // Brow ridge over the eyes (the eyes themselves are stamped by the renderer afterwards).
       out.part = Part.Brow;
       out.shade = 0.88;
     } else if (u < Math.max(0.025 * L, 0.9 * cell) && across > 0.25 && across < 0.75) {
       out.part = Part.Nostril;
       out.shade = 0.08;
     } else if (s < 0.035) {
-      out.shade = Math.max(out.shade, 0.74); // pale snout
+      out.shade = Math.max(out.shade, 0.8); // bright snout tip
+    } else if (s < 0.105 && across > 0.78) {
+      out.part = Part.Jaw;
+      out.shade = 0.5;
     } else if (s > 0.135 && s < 0.9 && across < Math.max(0.24, (0.55 * cell) / w)) {
       // One continuous ridge down the spine, like a shark's dorsal stripe, fading toward the tail.
       out.part = Part.Ridge;
-      out.shade = 0.95 - 0.35 * smoothstep(0.5, 0.9, s);
+      out.shade = 0.95 - 0.3 * smoothstep(0.5, 0.9, s);
+    } else if (s > 0.6 && s < 0.95 && (u / (2.2 * cell)) % 1 < 0.35) {
+      // Faint bands across the tail, so it reads as a limb rather than a stick.
+      out.shade *= 0.72;
     }
     return true;
+  }
+  if (s > 0.6 && s < 0.93) {
+    // Spikes along the tail's edges, every couple of cells, shrinking toward the tip.
+    const period = Math.max(0.05 * L, 2.2 * cell);
+    const f = (u % period) / period;
+    const len = Math.max(0.022 * L, 1.1 * cell) * (1 - 0.5 * (s - 0.6) / 0.33);
+    if (f < 0.6 && a > w && a < w + len * (1 - Math.abs(f - 0.3) / 0.3)) {
+      out.part = Part.Spike;
+      out.shade = 0.8;
+      return true;
+    }
+  }
+  if (s > 0.9) {
+    // A barbed arrowhead at the tip: two swept-back barbs and a notch, in bone.
+    const tipU = 0.985 * L;
+    const barbU = tipU - Math.max(0.075 * L, 3.2 * cell);
+    const notchU = tipU - Math.max(0.045 * L, 2 * cell);
+    const barbA = Math.max(0.045 * L, 1.8 * cell);
+    if (inPolygon(u, a, [[tipU / L, 0], [barbU / L, barbA / L], [notchU / L, 0.5 * w / L], [notchU / L, 0]], L, L)) {
+      out.part = Part.Spike;
+      out.shade = u > tipU - 1.2 * cell ? 1 : 0.82;
+      return true;
+    }
   }
   // Horns: thick at the brow, swept back and out to a point.
   const headW = bodyHalfWidth(0.07, L, cell);
@@ -226,10 +254,39 @@ export function sampleWing(back: number, outward: number, L: number, cell: numbe
       }
     }
   }
+  // A hooked claw on the wrist, pointing forward.
+  const [wb, wo] = WING[2];
+  const clawLen = Math.max(0.045 * L, 1.6 * cell);
+  if (inCapsule(b, outward, wb * L, wo * sy, wb * L - clawLen, wo * sy + clawLen * 0.35, 0.5 * cell, 0.2 * cell)) {
+    out.part = Part.Spike;
+    out.shade = clamp(1 - dim, 0.3, 1);
+    return true;
+  }
   if (!inside) return false;
+  // Membrane: darker near the body where it is thick, catching more light toward the edge,
+  // and brightest along the leading edge (as ascii-birds lights its wings).
+  let shade = 0.3 + 0.32 * p - dim * 0.5;
+  for (let k = 0; k < 3; k++) {
+    const [pb, po] = WING[k];
+    const [qb, qo] = WING[k + 1];
+    if (inCapsule(b, outward, pb * L, po * sy, qb * L, qo * sy, 1.6 * cell, 1.6 * cell)) {
+      shade += 0.18;
+      break;
+    }
+  }
+  // Faint veins fanning out from the wrist between the finger bones (no reference draws these; our own).
+  const ang = Math.atan2(outward - wo * sy, b - wb * L);
+  const fingerAngles = FINGERS.map(([, j]) => Math.atan2((WING[j][1] - wo) * sy, (WING[j][0] - wb) * L));
+  for (let k = 0; k < fingerAngles.length - 1; k++) {
+    const mid = (fingerAngles[k] + fingerAngles[k + 1]) / 2;
+    const dist = Math.hypot(outward - wo * sy, b - wb * L);
+    if (dist > 2 * cell && Math.abs(ang - mid) * dist < 0.35 * cell) {
+      shade -= 0.12;
+      break;
+    }
+  }
   out.part = Part.Wing;
-  // Membrane: darker near the body where it is thick, catching more light toward the edge.
-  out.shade = clamp(0.3 + 0.32 * p - dim * 0.5, 0.08, 1);
+  out.shade = clamp(shade, 0.08, 1);
   return true;
 }
 

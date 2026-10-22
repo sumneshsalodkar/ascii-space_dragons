@@ -16,8 +16,13 @@ import { RING_RGB, ringDensity, surface } from "./surfaces";
 
 /** Candidate glyphs; sorted at runtime by how much ink each one actually puts down in the font. */
 const RAMP_CANDIDATES = " .:-=+*#%@";
-/** Edge glyphs by the direction of the rim: horizontal, falling, vertical, rising (screen y down). */
-const EDGE_GLYPHS = ["-", "\\", "|", "/"];
+/**
+ * Soft edge glyphs for partly covered rim cells, as ascii-sharks draws its
+ * silhouettes: directional strokes around a circle step through only four
+ * angles, so a disc reads faceted and the strokes flicker as it turns.
+ */
+const EDGE_HEAVY = ":;";
+const EDGE_LIGHT = ".',`";
 const SUBSAMPLES = [0.25, 0.3, 0.75, 0.3, 0.25, 0.72, 0.75, 0.72];
 /**
  * Bodies smaller than this many rows in radius are drawn at 2×2 detail per
@@ -409,11 +414,11 @@ export class BodyLayer {
           }
         } else if (lum > 0.02 && sphere) {
           this.flag[i] = FLAG_GLYPH;
-          // Rim: a stroke along the outline's direction, warm where it faces the light, cool where it turns away.
+          // Rim: a soft glyph, heavier the more of the cell the disc covers, warm where it faces
+          // the light and cool where it turns away.
           const len = Math.hypot(px, py) || 1;
-          const tangent = Math.atan2(py, px) + Math.PI / 2;
-          const dir = ((Math.round(tangent / (Math.PI / 4)) % 4) + 4) % 4;
-          this.glyph[i] = EDGE_GLYPHS[dir].charCodeAt(0);
+          const set = coverage >= 0.5 ? EDGE_HEAVY : EDGE_LIGHT;
+          this.glyph[i] = set.charCodeAt(Math.floor(hash3(c, r, 3) * set.length));
           const k = 0.55 + 0.45 * coverage;
           if (air) {
             this.ink[i] = pack(air[0] * GAIN * 0.85 * k, air[1] * GAIN * 0.85 * k, air[2] * GAIN * 0.85 * k);
@@ -464,7 +469,30 @@ export class BodyLayer {
           }
           this.quarters[i * 4 + q] = color;
         }
-        if (any) this.flag[i] = FLAG_QUARTERS;
+        if (!any) continue;
+        this.flag[i] = FLAG_QUARTERS;
+        // Cells the body fills completely also carry a glyph, picked by brightness like the
+        // planets', so moons share their ASCII texture; the quarters keep the outline crisp.
+        this.glyph[i] = 0;
+        let lr = 0;
+        let lg = 0;
+        let lb = 0;
+        let full = true;
+        for (let q = 0; q < 4; q++) {
+          const v = this.quarters[i * 4 + q];
+          if (v === EMPTY) {
+            full = false;
+            break;
+          }
+          lr += (v >> 16) & 255;
+          lg += (v >> 8) & 255;
+          lb += v & 255;
+        }
+        if (full) {
+          const lum = (0.3 * lr + 0.59 * lg + 0.11 * lb) / (4 * 255);
+          this.glyph[i] = this.ramp.charCodeAt(clamp(Math.round((1 - lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1));
+          this.ink[i] = pack((lr / 4) * 0.55, (lg / 4) * 0.55, (lb / 4) * 0.55);
+        }
       }
     }
   }
@@ -575,6 +603,11 @@ export class BodyLayer {
           const top = q < 2 ? 1 : 0;
           ctx.fillStyle = unpack(color);
           ctx.fillRect(Math.round(qx + left), Math.round(qy + top), Math.round(hw - left), Math.round(hh - top));
+        }
+        const g = this.glyph[i];
+        if (g > 32) {
+          ctx.fillStyle = unpack(this.ink[i]);
+          ctx.fillText(String.fromCharCode(g), x + cw / 2, y + ch / 2 + 1);
         }
         continue;
       }

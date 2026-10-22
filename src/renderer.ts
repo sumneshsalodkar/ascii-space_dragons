@@ -56,6 +56,8 @@ const MARK_GLYPHS = "#%@";
 const FLAG_HORN = 7;
 const FLAG_WING = 8;
 const FLAG_BONE = 9;
+/** A dragon's jaw line, with pale teeth. */
+const FLAG_JAW = 10;
 const WING_GLYPHS = ".:'";
 /**
  * Dragon hide, sparse to dense ink: scale-shaped glyphs instead of the sharks'
@@ -294,6 +296,8 @@ const DRAGON_FLAGS: Record<Part, number> = {
   [Part.Ridge]: FLAG_RIDGE,
   [Part.Brow]: FLAG_RIDGE,
   [Part.Nostril]: FLAG_MARK,
+  [Part.Jaw]: FLAG_JAW,
+  [Part.Spike]: FLAG_HORN,
   [Part.Eye]: FLAG_EYE,
   [Part.Horn]: FLAG_HORN,
   [Part.Wing]: FLAG_WING,
@@ -935,7 +939,10 @@ export class AsciiRenderer {
           this.sharkS[i] = s;
           this.sharkStroke[i] = this.hitStroke;
 
-          if (centerHit && coverage >= 0.6) {
+          // A dragon's tail and spikes go solid at 40% coverage, not 60%: anything about a cell wide
+          // would otherwise fall through to loose edge glyphs and read as a dotted stick.
+          const solidAt = this.shape.dragon && (s > 0.55 || flag === FLAG_HORN) ? 0.4 : 0.6;
+          if (centerHit && coverage >= solidAt) {
             sharkFlag[i] = flag;
             const flicker = (hash3(c, r, Math.floor(t * 6)) - 0.5) * 0.06;
             sharkShade[i] = clamp(shade + flicker, 0, 1);
@@ -945,6 +952,21 @@ export class AsciiRenderer {
           } else {
             sharkFlag[i] = FLAG_EDGE;
             sharkShade[i] = coverage;
+          }
+        }
+      }
+
+      if (this.shape.dragon && !this.blink) {
+        // Eyes are stamped after the body, one cell each and inside the outline, so edge
+        // smoothing can never eat them (after ascii-kanji-sharks); the cells around sink
+        // into a dark socket.
+        for (const e of this.eyes.slice(-2)) {
+          const i = this.cellIndex(e.x, e.y);
+          if (i < 0 || !sharkFlag[i] || sharkFlag[i] === FLAG_EDGE) continue;
+          sharkFlag[i] = FLAG_EYE;
+          sharkShade[i] = 1;
+          for (const j of [i - 1, i + 1, i - cols, i + cols]) {
+            if (j >= 0 && j < sharkFlag.length && sharkFlag[j] === FLAG_BODY) sharkShade[j] *= 0.55;
           }
         }
       }
@@ -1014,6 +1036,9 @@ export class AsciiRenderer {
         // Membrane: a solid, darker sheet like a shark's fin, lightening toward its edge.
         level = 40 + shade * 120;
         glyph = WING_GLYPHS[(key >>> 8) % WING_GLYPHS.length];
+      } else if (flag === FLAG_JAW) {
+        level = 46 + shade * 120;
+        glyph = "v";
       } else if (flag === FLAG_BONE) {
         level = 70 + shade * 110;
         const stroke = this.sharkStroke[i];
@@ -1036,7 +1061,8 @@ export class AsciiRenderer {
       }
       level *= dim;
       // Dragons are brightest at the head and fade toward the tail.
-      if (shape.dragon) level *= 1.12 - 0.38 * clamp(this.sharkS[i], 0, 1);
+      // The fade stops at 80%, so the tail never sinks into mud.
+      if (shape.dragon) level *= Math.max(0.8, 1.12 - 0.38 * clamp(this.sharkS[i], 0, 1));
       // Tinted per species; the classic tint is a cool blue-grey, like a back seen through deep water.
       // Horns are bone-coloured whatever the hide; wing membranes a darker, warmer shade of it.
       const [kr, kg, kb] = flag === FLAG_HORN ? [1.05, 1.0, 0.86] : flag === FLAG_WING ? [tr * 0.9, tg * 0.82, tb * 0.82] : [tr, tg, tb];
@@ -1051,6 +1077,7 @@ export class AsciiRenderer {
       const accentOdds = shape.dragon ? 0.02 : 0.09;
       const whiteOdds = shape.dragon ? 0.03 : 0.13;
       if (flag === FLAG_EYE) color = shape.dragon ? "#2a1205" : "#9aa0ad";
+      else if (flag === FLAG_JAW) color = "#efe3cc";
       else if (flag === FLAG_WING) color = roll < 0.01 ? accents[key % accents.length] : "#120e10";
       else if (flag === FLAG_MARK) color = `rgb(${Math.round(70 * tr)},${Math.round(70 * tg)},${Math.round(70 * tb)})`;
       else if (roll < accentOdds) color = accents[key % accents.length];

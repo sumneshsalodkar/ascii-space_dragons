@@ -72,7 +72,7 @@ function craters(features: Feature[] | undefined, x: number, y: number, z: numbe
     const d = 1 - (x * f.x + y * f.y + z * f.z);
     if (d >= f.size) continue;
     const t = d / f.size;
-    m = t > 0.7 ? Math.max(m, 1 + 0.2 * depth) : Math.min(m, 1 - 0.28 * depth * (1 - t * 0.5));
+    m = t > 0.7 ? Math.max(m, 1 + 0.26 * depth) : Math.min(m, 1 - 0.32 * depth * (1 - t * 0.5));
   }
   return m;
 }
@@ -194,7 +194,7 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
       // Stickney, the giant crater at one end, with a bright raised rim.
       const d = 1 - (x * STICKNEY[0] + y * STICKNEY[1] + z * STICKNEY[2]);
       const size = 1 - Math.cos(0.55);
-      let k = craters(CRATERS.phobos, x, y, z, 1.2);
+      let k = craters(CRATERS.phobos, x, y, z, 1.4);
       if (d < size) k = d / size > 0.72 ? 1.3 : 0.58 + 0.2 * (d / size);
       // Parallel grooves raked across the far side.
       else if (x < 0.35 && Math.abs(Math.sin(y * 16 + z * 5)) < 0.22) k *= 0.74;
@@ -205,7 +205,7 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
     case "deimos": {
       // Smoother than Phobos: a blanket of dust over a few soft craters.
       const n = fbm3(x * 2.5, y * 2.5, z * 2.5, 18);
-      out.rgb = scale(mix([176, 164, 148], [138, 128, 116], smoothstep(0.42, 0.66, n)), craters(CRATERS.deimos, x, y, z, 0.7));
+      out.rgb = scale(mix([176, 164, 148], [138, 128, 116], smoothstep(0.42, 0.66, n)), craters(CRATERS.deimos, x, y, z, 1.0));
       return out;
     }
     case "uranus": {
