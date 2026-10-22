@@ -55,6 +55,8 @@ const CRATERS: Partial<Record<BodyName, Feature[]>> = {
   ganymede: scatter(25, 22, 0.05, 0.12),
   callisto: scatter(24, 60, 0.04, 0.12),
   phobos: scatter(26, 9, 0.12, 0.25),
+  ceres: scatter(28, 36, 0.06, 0.12),
+  vesta: scatter(29, 18, 0.08, 0.14),
   deimos: scatter(27, 7, 0.12, 0.2),
 };
 const MOON_MARIA = scatter(30, 7, 0.28, 0.32);
@@ -208,6 +210,23 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
       // Smoother than Phobos: a blanket of dust over a few soft craters.
       const n = fbm3(x * 2.5, y * 2.5, z * 2.5, 18);
       out.rgb = scale(mix([176, 164, 148], [138, 128, 116], smoothstep(0.42, 0.66, n)), craters(CRATERS.deimos, x, y, z, 1.0));
+      return out;
+    }
+    case "ceres": {
+      // Dark and dusty, with the bright salt spots of Occator.
+      const n = fbm3(x * 2.6, y * 2.6, z * 2.6, 19);
+      let rgb = scale(mix([164, 158, 148], [126, 120, 112], smoothstep(0.42, 0.62, n)), craters(CRATERS.ceres, x, y, z, 1.0));
+      const occ = 1 - (x * 0.6 + y * 0.75 + z * 0.3) / Math.hypot(0.6, 0.75, 0.3);
+      if (occ < 0.004) rgb = [236, 236, 228];
+      out.rgb = rgb;
+      return out;
+    }
+    case "vesta": {
+      // Brighter, tan-grey, with Rheasilvia's basin and central peak at the south pole.
+      const n = fbm3(x * 3, y * 3, z * 3, 20);
+      let rgb = scale(mix([176, 162, 140], [138, 126, 110], smoothstep(0.4, 0.64, n)), craters(CRATERS.vesta, x, y, z, 1.2));
+      if (z < -0.94) rgb = scale(rgb, 1.25);
+      out.rgb = rgb;
       return out;
     }
     case "uranus": {

@@ -77,6 +77,13 @@ const STAMPS: Partial<Record<BodyName, [number, number, number, number][]>> = {
     [-0.4, 0.3, -0.85, 0.2],
   ],
   ganymede: [[-0.7, 0.3, -0.65, 0.26]],
+  // Occator, home of Ceres's bright salt spots, and Kerwan.
+  ceres: [
+    [0.6, 0.75, 0.3, 0.2],
+    [-0.5, -0.6, -0.1, 0.26],
+  ],
+  // Rheasilvia, nearly as wide as Vesta, at the south pole.
+  vesta: [[0, 0, -1, 0.55]],
 };
 /** Overall brightness, kept below full so planets sit behind text in dark mode. */
 const GAIN = 0.92;
@@ -91,6 +98,8 @@ const AMBIENT = 0.3;
 const POTATO: Partial<Record<BodyName, { axes: [number, number, number]; lumps: number; seed: number }>> = {
   phobos: { axes: [1, 0.81, 0.67], lumps: 0.09, seed: 3 },
   deimos: { axes: [1, 0.8, 0.73], lumps: 0.05, seed: 4 },
+  // Vesta: squat, flattened at the south pole by the Rheasilvia impact.
+  vesta: { axes: [1, 0.94, 0.78], lumps: 0.07, seed: 5 },
 };
 
 /** Atmosphere tint for the rim of bodies that have air. */
@@ -519,22 +528,18 @@ export class BodyLayer {
           else if (crater.part === 3) [cr, cg, cb] = [cr * 0.8, cg * 0.8, cb * 0.8];
           else if (crater.part === 1) [cr, cg, cb] = [cr * 0.7, cg * 0.7, cb * 0.7];
           const lum = (0.3 * cr + 0.59 * cg + 0.11 * cb) / 255;
-          // Round moons are shaded blocks like the planets they orbit. Potatoes drop the block:
-          // glyphs alone carry them, as in classic ASCII, so they read as carved rock.
-          const bare = !!POTATO[b.name];
-          this.flag[i] = bare ? FLAG_GLYPH : FLAG_BLOCK;
+          // Shaded blocks, like the planets they orbit: glyphs alone looked ghostly at real size.
+          this.flag[i] = FLAG_BLOCK;
           this.fill[i] = pack(cr, cg, cb);
-          const inkK = bare ? 1.35 : 0.55;
           if (crater.part === 1) {
             // Near the limb a crater foreshortens to a slit.
             const facing = dot(this.n, TO_VIEWER);
             this.glyph[i] = (facing < 0.35 ? "-" : crater.big ? "O" : "o").charCodeAt(0);
-            const k = bare ? 1.1 : 0.35;
-            this.ink[i] = pack(cr * k, cg * k, cb * k);
+            this.ink[i] = pack(cr * 0.35, cg * 0.35, cb * 0.35);
           } else {
             const idx = clamp(Math.round((lum / 0.75) * (this.ramp.length - 1)), 1, this.ramp.length - 1);
             this.glyph[i] = this.ramp.charCodeAt(idx);
-            this.ink[i] = pack(cr * inkK, cg * inkK, cb * inkK);
+            this.ink[i] = pack(cr * 0.55, cg * 0.55, cb * 0.55);
           }
           continue;
         }
@@ -682,8 +687,15 @@ export class BodyLayer {
       if (shown.has(i) || this.flag[i] || skip(i)) continue;
       shown.add(i);
       const v = 95 + a.size * 130;
+      const x = c * cw;
+      const y = r * ch;
+      if (a.size > 0.93) {
+        // The few big rocks get a shaded block, lit from the upper left like everything else.
+        ctx.fillStyle = `rgb(${Math.round(v * 0.5)},${Math.round(v * 0.47)},${Math.round(v * 0.42)})`;
+        ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
+      }
       ctx.fillStyle = `rgb(${Math.round(v)},${Math.round(v * 0.94)},${Math.round(v * 0.86)})`;
-      ctx.fillText(asteroidGlyph(a), c * cw + cw / 2, r * ch + ch / 2 + 1);
+      ctx.fillText(asteroidGlyph(a), x + cw / 2, y + ch / 2 + 1);
     }
   }
 
@@ -707,8 +719,10 @@ export class BodyLayer {
 }
 
 function asteroidGlyph(a: Asteroid) {
-  if (a.size > 0.9) return "o";
-  if (a.size > 0.5) return "·";
+  if (a.size > 0.93) return "@";
+  if (a.size > 0.82) return "O";
+  if (a.size > 0.7) return "o";
+  if (a.size > 0.45) return "·";
   return a.size > 0.15 ? "." : ",";
 }
 

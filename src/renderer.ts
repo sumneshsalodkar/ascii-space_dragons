@@ -74,7 +74,9 @@ const BONE_GLYPHS = "=%";
 /** Dragons glint in ember colours rather than the sharks' rainbow. */
 const EMBERS = ["#ffb347", "#ff6a3d", "#ffd27a", "#ff8c42"];
 /** Interior dragon cells that catch an ember glint at any moment; the sharks use about 13%. */
-const DRAGON_SPARKLE = 0.05;
+const DRAGON_SPARKLE = 0.03;
+/** The dragons' hide tint: warm ivory in the light, falling to charcoal in shadow. */
+const IVORY: [number, number, number] = [1.1, 1.02, 0.88];
 /** Dragons farther than this (depth) are drawn as simplified silhouettes: no hide texture or glints. */
 const DISTANT = 0.75;
 
@@ -285,11 +287,12 @@ const SHAPES: Record<SharkKind, SharkShape> = {
     gills: [0.14, 0.22],
     tint: [1.1, 0.96, 0.76],
   },
-  // Hues are half-way to neutral: brightness draws the body, colour only says which dragon.
-  crimson: dragonShape([1.2, 0.8, 0.75]),
-  emerald: dragonShape([0.8, 1.11, 0.89]),
-  violet: dragonShape([0.98, 0.89, 1.18]),
-  gold: dragonShape([1.16, 1.05, 0.8]),
+  // One warm ivory-to-charcoal hide for every dragon, like bone or moonlit stone: the planets
+  // carry the scene's colour, the dragons are drawn creatures, told apart by size and brightness.
+  crimson: dragonShape(IVORY),
+  emerald: dragonShape(IVORY),
+  violet: dragonShape(IVORY),
+  gold: dragonShape(IVORY),
 };
 
 const KINDS = Object.keys(SHAPES) as SharkKind[];
@@ -535,7 +538,7 @@ export class AsciiRenderer {
     this.space.step(dt);
     this.solar.step(dt);
     world.obstacles = this.solar.bodies
-      .filter((b) => b.visible && b.r > this.ch * 3)
+      .filter((b) => b.visible && b.r > this.ch * 2.5)
       .map((b) => ({ x: b.x, y: b.y, r: b.r * (b.name === "saturn" ? 2.1 : 1) }));
     this.bodies.rasterize(this.solar, t);
 
@@ -1031,8 +1034,9 @@ export class AsciiRenderer {
       const y = row * ch;
       const key = sharkKey[i];
       const shade = sharkShade[i];
-      const dim = 0.7 + 0.3 * sharkDepth[i];
       const shape = SHAPES[KINDS[sharkKind[i]]];
+      // Dragons separate by brightness, so their depth dims them harder than the sharks'.
+      const dim = shape.dragon ? 0.4 + 0.6 * sharkDepth[i] : 0.7 + 0.3 * sharkDepth[i];
       const [tr, tg, tb] = shape.tint;
       const accents = shape.dragon ? EMBERS : ACCENTS;
 
@@ -1219,8 +1223,7 @@ export class AsciiRenderer {
     let ink: string;
     const tick = Math.floor(t * 1.2 + (key % 997) / 97);
     const roll = sparkles ? hash3(key, tick, 7) : 1;
-    if (roll < DRAGON_SPARKLE * 0.75) ink = EMBERS[key % EMBERS.length];
-    else if (roll < DRAGON_SPARKLE) ink = "#fff4e0";
+    if (roll < DRAGON_SPARKLE) ink = EMBERS[key % EMBERS.length];
     else if (flag === FLAG_JAW || level < 70) ink = rgb(Math.max(level * 2.4, 120)); // pale ink on dark cells
     else ink = shade > 0.55 ? "#0e0f13" : "#1b1d24";
     ctx.fillStyle = ink;

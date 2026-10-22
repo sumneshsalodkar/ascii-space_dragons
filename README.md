@@ -38,7 +38,8 @@ check its outline reads.
   leaves them near edge-on for years at a time, as they are now.
 - Scaled for the screen: orbits are spaced evenly by order from the Sun
   (Mercury, Venus, Earth, Mars, the belt, Jupiter and so on, each one ring
-  further out), so neighbours never crowd even when they line up; sizes are
+  further out, the giants a little further apart), so neighbours never crowd
+  even when they line up; sizes are
   compressed, moons sit much closer to their planets than they really do,
   spin is slowed 30× and other planets' moons orbit 20× slower, so nothing
   flickers or races.
