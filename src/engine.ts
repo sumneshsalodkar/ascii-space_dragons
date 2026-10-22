@@ -22,7 +22,8 @@ export class OceanEngine {
   private disposed = false;
 
   constructor(private canvas: HTMLCanvasElement, sharks?: SharkSpec[], solar?: SolarOptions) {
-    this.world = new World(sharks);
+    // No fish in space; the dragons fly alone until comets arrive.
+    this.world = new World(sharks, 0);
     this.renderer = new AsciiRenderer(canvas, solar);
     this.renderer.setFontFamily(getComputedStyle(canvas).fontFamily);
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");

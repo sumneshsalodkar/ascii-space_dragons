@@ -41,7 +41,9 @@ hides the sharks.
 Planet shading and see-through rings follow
 [cosmos.js](https://github.com/mattsaund/cosmos.js) by Matthew Saunders (MIT).
 Directional edge glyphs and the warm/cool rim follow
-[ASCII Forge](https://github.com/mokn/ascii-forge) (MIT).
+[ASCII Forge](https://github.com/mokn/ascii-forge) (MIT). Dragon wing motion
+(glides broken by bursts of wingbeats, the inside wing tucking in turns)
+follows [agent-petrel](https://github.com/zuomeizuoyang/agent-petrel) (MIT).
 
 ## Source and license
 

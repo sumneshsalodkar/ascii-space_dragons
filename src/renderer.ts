@@ -9,6 +9,7 @@
  *      shaded by the light, dense glyphs, and shimmering accent colours
  */
 import { BodyLayer } from "./bodies";
+import { DRAGON_REACH, Part, dragonHalfWidth, sampleDragon, wingReach, type DragonHit } from "./dragon";
 import { clamp, hash3, smoothstep } from "./math";
 import { SolarSystem, type SolarOptions } from "./solar";
 import { DUST_RGB, STAR_RGB, Space } from "./space";
@@ -51,6 +52,15 @@ const FLAG_EYE = 5;
 /** Dark skin markings: tiger bars, zebra-shark spots. */
 const FLAG_MARK = 6;
 const MARK_GLYPHS = "#%@";
+/** Dragon parts. */
+const FLAG_HORN = 7;
+const FLAG_WING = 8;
+const FLAG_BONE = 9;
+const WING_GLYPHS = ":;:";
+const HORN_GLYPHS = "^'";
+const BONE_GLYPHS = "=%";
+/** Dragons glint in ember colours rather than the sharks' rainbow. */
+const EMBERS = ["#ffb347", "#ff6a3d", "#ffd27a", "#ff8c42"];
 
 // Sub-cell sample offsets for anti-aliased silhouettes.
 const SUBSAMPLES = [0.25, 0.3, 0.75, 0.3, 0.25, 0.72, 0.75, 0.72];
@@ -87,6 +97,25 @@ interface SharkShape {
   gills: [number, number];
   /** Skin colour multipliers (r, g, b). */
   tint: [number, number, number];
+  /** Drawn by dragon.ts instead of the fin layout above. */
+  dragon?: true;
+}
+
+/** A dragon in the SHAPES table: only its outline and colour matter; fins come from dragon.ts. */
+function dragonShape(tint: [number, number, number]): SharkShape {
+  return {
+    halfWidth: dragonHalfWidth,
+    pectoral: [0, 0, 0, 0],
+    falcate: false,
+    pelvic: [0, 0, 0, 0],
+    caudal: 0,
+    dorsal: [0, 0],
+    secondDorsal: [0, 0],
+    eye: null,
+    gills: [0, 0],
+    tint,
+    dragon: true,
+  };
 }
 
 const SHAPES: Record<SharkKind, SharkShape> = {
@@ -240,9 +269,25 @@ const SHAPES: Record<SharkKind, SharkShape> = {
     gills: [0.14, 0.22],
     tint: [1.1, 0.96, 0.76],
   },
+  crimson: dragonShape([1.4, 0.6, 0.5]),
+  emerald: dragonShape([0.6, 1.22, 0.78]),
+  violet: dragonShape([0.95, 0.78, 1.35]),
+  gold: dragonShape([1.32, 1.1, 0.6]),
 };
 
 const KINDS = Object.keys(SHAPES) as SharkKind[];
+
+/** Cell flag for each dragon part. */
+const DRAGON_FLAGS: Record<Part, number> = {
+  [Part.None]: 0,
+  [Part.Body]: FLAG_BODY,
+  [Part.Spike]: FLAG_RIDGE,
+  [Part.Eye]: FLAG_EYE,
+  [Part.Horn]: FLAG_HORN,
+  [Part.Wing]: FLAG_WING,
+  [Part.Bone]: FLAG_BONE,
+  [Part.Leg]: FLAG_FIN,
+};
 
 function inTriangle(
   px: number, py: number,
@@ -313,6 +358,9 @@ export class AsciiRenderer {
   private sharkId = 0;
   private finTipLeft = 0;
   private finTipRight = 0;
+  private wingLeft = 1;
+  private wingRight = 1;
+  private dragonHit: DragonHit = { part: Part.None, shade: 0 };
   // Scratch outputs of sampleShark(), to avoid allocating per sample.
   private hitFlag = 0;
   private hitShade = 0;
@@ -576,6 +624,14 @@ export class AsciiRenderer {
     this.hitS = s;
     this.hitV = a * bestSign;
 
+    if (shape.dragon) {
+      const facing = bestNx * -0.6 + bestNy * -0.8;
+      if (!sampleDragon(s, a, L, bestSign > 0 ? this.wingRight : this.wingLeft, facing, this.dragonHit)) return false;
+      this.hitFlag = DRAGON_FLAGS[this.dragonHit.part];
+      this.hitShade = this.dragonHit.shade;
+      return true;
+    }
+
     const head = this.shape.head;
     if (head && u < L * (head.sweep + head.depth + head.notch)) {
       // Cephalofoil: a wide wing across the snout, its tips swept back toward the eyes,
@@ -719,6 +775,10 @@ export class AsciiRenderer {
       const reachFin = this.shape.pectoral[3];
       this.finTipRight = L * reachFin * flex * (1 - bank);
       this.finTipLeft = L * reachFin * flex * (1 + bank);
+      if (this.shape.dragon) {
+        this.wingRight = wingReach(t, sh.id * 1.7, sh.turn, 1);
+        this.wingLeft = wingReach(t, sh.id * 1.7, sh.turn, -1);
+      }
 
       let minX = Infinity;
       let minY = Infinity;
@@ -730,7 +790,7 @@ export class AsciiRenderer {
         minY = Math.min(minY, spine[k * 2 + 1]);
         maxY = Math.max(maxY, spine[k * 2 + 1]);
       }
-      const reach = L * 0.36;
+      const reach = L * (this.shape.dragon ? DRAGON_REACH : 0.36);
       const c0 = Math.max(0, Math.floor((minX - reach) / cw));
       const c1 = Math.min(cols - 1, Math.floor((maxX + reach) / cw));
       const r0 = Math.max(0, Math.floor((minY - reach) / ch));
@@ -795,7 +855,9 @@ export class AsciiRenderer {
       const key = sharkKey[i];
       const shade = sharkShade[i];
       const dim = 0.7 + 0.3 * sharkDepth[i];
-      const [tr, tg, tb] = SHAPES[KINDS[sharkKind[i]]].tint;
+      const shape = SHAPES[KINDS[sharkKind[i]]];
+      const [tr, tg, tb] = shape.tint;
+      const accents = shape.dragon ? EMBERS : ACCENTS;
 
       // Colours re-roll on a staggered clock so the hide shimmers.
       const tick = Math.floor(t * 2.4 + (key % 997) / 97);
@@ -807,17 +869,37 @@ export class AsciiRenderer {
         const g = (70 + shade * 80) * dim;
         ctx.fillStyle =
           roll < 0.07
-            ? ACCENTS[key % ACCENTS.length]
+            ? accents[key % accents.length]
             : `rgb(${Math.round(g * tr)},${Math.round(g * tg)},${Math.min(255, Math.round(g * tb + 6))})`;
         ctx.fillText(set[(key >>> 8) % set.length], x + cw / 2, y + ch / 2 + 1);
+        continue;
+      }
+
+      if (flag === FLAG_WING) {
+        // Membrane: see-through, so it reads as skin stretched between bones rather than more body.
+        const g = (95 + shade * 280) * dim;
+        ctx.fillStyle =
+          roll < 0.03
+            ? accents[key % accents.length]
+            : `rgb(${Math.min(255, Math.round(g * tr * 0.95))},${Math.min(255, Math.round(g * tg * 0.85))},${Math.min(255, Math.round(g * tb * 0.85))})`;
+        ctx.fillText(WING_GLYPHS[(key >>> 8) % WING_GLYPHS.length], x + cw / 2, y + ch / 2 + 1);
         continue;
       }
 
       let level: number;
       let glyph: string;
       if (flag === FLAG_RIDGE) {
-        level = 226;
+        level = shape.dragon ? 120 + shade * 110 : 226;
         glyph = RIDGE_GLYPHS[(key >>> 8) % RIDGE_GLYPHS.length];
+      } else if (flag === FLAG_HORN) {
+        level = 210;
+        glyph = HORN_GLYPHS[(key >>> 8) % HORN_GLYPHS.length];
+      } else if (flag === FLAG_WING) {
+        level = 34 + shade * 110;
+        glyph = WING_GLYPHS[(key >>> 8) % WING_GLYPHS.length];
+      } else if (flag === FLAG_BONE) {
+        level = 70 + shade * 110;
+        glyph = BONE_GLYPHS[(key >>> 8) % BONE_GLYPHS.length];
       } else if (flag === FLAG_EYE) {
         level = 12;
         glyph = "o";
@@ -834,13 +916,16 @@ export class AsciiRenderer {
       }
       level *= dim;
       // Tinted per species; the classic tint is a cool blue-grey, like a back seen through deep water.
-      ctx.fillStyle = `rgb(${Math.min(255, Math.round(level * tr))},${Math.min(255, Math.round(level * tg))},${Math.min(255, Math.round(level * tb + 4))})`;
+      // Horns are bone-coloured whatever the hide; wing membranes a darker, warmer shade of it.
+      const [kr, kg, kb] = flag === FLAG_HORN ? [1.05, 1.0, 0.86] : flag === FLAG_WING ? [tr * 0.9, tg * 0.82, tb * 0.82] : [tr, tg, tb];
+      ctx.fillStyle = `rgb(${Math.min(255, Math.round(level * kr))},${Math.min(255, Math.round(level * kg))},${Math.min(255, Math.round(level * kb + 4))})`;
       ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
 
       let color: string;
-      if (flag === FLAG_EYE) color = "#9aa0ad";
+      if (flag === FLAG_EYE) color = shape.dragon ? "#ffb347" : "#9aa0ad";
+      else if (flag === FLAG_WING) color = roll < 0.03 ? accents[key % accents.length] : "#120e10";
       else if (flag === FLAG_MARK) color = `rgb(${Math.round(70 * tr)},${Math.round(70 * tg)},${Math.round(70 * tb)})`;
-      else if (roll < 0.09) color = ACCENTS[key % ACCENTS.length];
+      else if (roll < 0.09) color = accents[key % accents.length];
       else if (roll < 0.13) color = "#ffffff";
       else color = shade > 0.55 ? "#0e0f13" : "#1b1d24";
       ctx.fillStyle = color;
