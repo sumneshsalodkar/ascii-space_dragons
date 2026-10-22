@@ -115,7 +115,8 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
     }
     case "mars": {
       const n = fbm3(x * 2.4, y * 2.4, z * 2.4, 4);
-      let rgb = mix([196, 102, 58], [118, 62, 42], smoothstep(0.48, 0.62, n));
+      // Bright butterscotch plains with darker basalt regions, as Mars looks in true colour.
+      let rgb = mix([222, 132, 78], [150, 82, 54], smoothstep(0.5, 0.64, n) * 0.85);
       rgb = scale(rgb, craters(CRATERS.mars, x, y, z, 0.6));
       if (absLat > 1.3) rgb = [220, 214, 210];
       out.rgb = rgb;

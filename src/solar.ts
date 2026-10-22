@@ -80,6 +80,9 @@ const SATELLITES: Record<SatelliteName, { parent: PlanetName; distance: number; 
 const MOON_SLOWDOWN = 20;
 /** Moons are drawn at this fraction of their planet's size, by the square root of their true ratio. */
 const MOON_SIZE = 0.6;
+/** Smallest moon radius in cell rows; the captured rocks get more room so their lumps show. */
+const MIN_MOON_ROWS = 1.9;
+const MIN_LUMPY_ROWS = 2.1;
 
 const BELT_INNER = 2.15;
 const BELT_OUTER = 3.3;
@@ -128,6 +131,7 @@ const KEY_LIGHT: [number, number, number] = (() => {
 const LOG_ANCHOR_AU = 0.4;
 /** Planet radius in cell rows for an Earth-sized body, and how hard sizes are compressed. */
 const EARTH_ROWS = 4.6;
+const MIN_PLANET_ROWS = 4.2;
 const SIZE_EXPONENT = 0.4;
 /** The Moon's drawn distance, in Earth radii (the true figure is about 60). */
 const MOON_DISTANCE = 3.8;
@@ -388,7 +392,9 @@ export class SolarSystem {
       const c = Math.cos(ang) * d;
       const s = Math.sin(ang) * d;
       this.setBody(m, parent.pos[0] + c * e1[0] + s * e2[0], parent.pos[1] + c * e1[1] + s * e2[1], parent.pos[2] + c * e1[2] + s * e2[2]);
-      m.r = Math.max(this.rowHeight * 0.55, parent.r * MOON_SIZE * Math.sqrt(PHYSICAL[name].radius / PHYSICAL[sat.parent].radius));
+      // Floor the size so even the smallest moons are a few cells across and read as a shape.
+      const floor = this.rowHeight * (sat.lumpy ? MIN_LUMPY_ROWS : MIN_MOON_ROWS);
+      m.r = Math.max(floor, parent.r * MOON_SIZE * Math.sqrt(PHYSICAL[name].radius / PHYSICAL[sat.parent].radius));
       m.spin = ang;
     }
 
@@ -405,7 +411,9 @@ export class SolarSystem {
     b.x = p.sx;
     b.y = p.sy;
     b.depth = p.depth;
-    b.r = this.rowHeight * EARTH_ROWS * Math.pow(phys.radius / PHYSICAL.earth.radius, SIZE_EXPONENT);
+    // Small planets (Mercury, Mars) are floored so their surfaces have room for detail.
+    const floor = b.name in ORBITS ? MIN_PLANET_ROWS : 0;
+    b.r = this.rowHeight * Math.max(floor, EARTH_ROWS * Math.pow(phys.radius / PHYSICAL.earth.radius, SIZE_EXPONENT));
     b.light = KEY_LIGHT;
     // Spin axes stay fixed in space while the camera turns, tilted by the obliquity.
     if (b.name === "saturn") {

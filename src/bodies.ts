@@ -19,12 +19,20 @@ const RAMP_CANDIDATES = " .:-=+*#%@";
 /** Edge glyphs by the direction of the rim: horizontal, falling, vertical, rising (screen y down). */
 const EDGE_GLYPHS = ["-", "\\", "|", "/"];
 const SUBSAMPLES = [0.25, 0.3, 0.75, 0.3, 0.25, 0.72, 0.75, 0.72];
+/** A finer 3×3 grid for small bodies, where every cell of the outline counts. */
+const FINE_SUBSAMPLES = [1, 3, 5].flatMap((y) => [1, 3, 5].flatMap((x) => [x / 6, y / 6]));
+/**
+ * Bodies smaller than this many rows in radius are drawn as solid shaded blocks
+ * with soft, faded edges and no glyphs: at a few cells across, glyphs and edge
+ * strokes break the disc into what reads as rows of text rather than one shape.
+ */
+const SMALL_ROWS = 2.6;
 /** Overall brightness, kept below full so planets sit behind text in dark mode. */
 const GAIN = 0.92;
 /** Light on the side turned away from the key light. */
 const AMBIENT = 0.3;
 /** How far a lumpy body's silhouette strays from a circle, as a fraction of its radius. */
-const LUMP = 0.28;
+const LUMP = 0.34;
 
 /** Atmosphere tint for the rim of bodies that have air. */
 const ATMOSPHERE: Partial<Record<BodyName, [number, number, number]>> = {
@@ -195,7 +203,7 @@ export class BodyLayer {
     const L = b.light;
     const along = qx * L[0] + qy * L[1] + qz * L[2];
     const off = Math.hypot(qx - along * L[0], qy - along * L[1], qz - along * L[2]);
-    s.ringLight = along < 0 && off < 1 ? 0.18 : 0.88;
+    s.ringLight = along < 0 && off < 1 ? 0.38 : 0.88;
   }
 
   private rasterizeBody(b: Body) {
@@ -206,6 +214,8 @@ export class BodyLayer {
     const r0 = Math.max(0, Math.floor((b.y - reach) / ch));
     const r1 = Math.min(rows - 1, Math.floor((b.y + reach) / ch));
     this.frame(b);
+    const small = b.r < ch * SMALL_ROWS;
+    const samples = small ? FINE_SUBSAMPLES : SUBSAMPLES;
     const air = ATMOSPHERE[b.name];
     // The key light's direction on screen (y up), for the warm/cool rim.
     const lx = dot(b.light, RIGHT);
@@ -219,8 +229,8 @@ export class BodyLayer {
         let hits = 0;
         let ringOnly = 0;
         let ringOnlyLight = 0;
-        for (let k = 0; k < SUBSAMPLES.length; k += 2) {
-          const s = this.sample(b, x + SUBSAMPLES[k] * cw, y + SUBSAMPLES[k + 1] * ch);
+        for (let k = 0; k < samples.length; k += 2) {
+          const s = this.sample(b, x + samples[k] * cw, y + samples[k + 1] * ch);
           if (s.sphere || s.ring > 0.03) hits++;
           if (!s.sphere && s.ring > ringOnly) {
             ringOnly = s.ring;
@@ -233,7 +243,7 @@ export class BodyLayer {
         const centreHit = s.sphere || s.ring > 0.03;
         if (centreHit) hits++;
         if (hits === 0) continue;
-        const coverage = hits / 5;
+        const coverage = hits / (samples.length / 2 + 1);
         const i = r * cols + c;
 
         // What lies under the cell centre; when it misses, the strongest ring sample or the nearest rim point.
@@ -265,6 +275,34 @@ export class BodyLayer {
         }
         const lum = (0.3 * cr + 0.59 * cg + 0.11 * cb) / 255;
 
+        if (small) {
+          // One solid figure: shaded blocks, edges fading with how much of the cell the body covers.
+          if (coverage < 0.15 || lum < 0.02) continue;
+          const fade = coverage >= 0.85 ? 1 : 0.3 + 0.7 * coverage;
+          this.flag[i] = FLAG_BLOCK;
+          this.fill[i] = pack(cr * fade, cg * fade, cb * fade);
+          this.glyph[i] = 32;
+          continue;
+        }
+
+        if (!sphere && ring > 0) {
+          // Ring over empty space is translucent: sparse dust where thin, solid only where dense.
+          const v = ring * ringLight;
+          if (v < 0.05) continue;
+          if (coverage >= 0.6 && ring >= 0.45) {
+            this.flag[i] = FLAG_BLOCK;
+            this.fill[i] = pack(cr, cg, cb);
+            this.glyph[i] = this.ramp.charCodeAt(clamp(Math.round((1 - lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1));
+            this.ink[i] = pack(cr * 0.55, cg * 0.55, cb * 0.55);
+          } else {
+            this.flag[i] = FLAG_GLYPH;
+            this.glyph[i] = (ring < 0.15 ? "." : ring < 0.3 ? ":" : "-").charCodeAt(0);
+            const k = (0.55 + ring) * ringLight * GAIN;
+            this.ink[i] = pack(RING_RGB[0] * k, RING_RGB[1] * k, RING_RGB[2] * k);
+          }
+          continue;
+        }
+
         if (centreHit && coverage >= 0.6 && lum > 0.035) {
           this.flag[i] = FLAG_BLOCK;
           this.fill[i] = pack(cr, cg, cb);
@@ -279,28 +317,21 @@ export class BodyLayer {
             this.glyph[i] = this.ramp.charCodeAt(idx);
             this.ink[i] = pack(cr * 0.55, cg * 0.55, cb * 0.55);
           }
-        } else if (lum > 0.02) {
+        } else if (lum > 0.02 && sphere) {
           this.flag[i] = FLAG_GLYPH;
-          if (sphere && ring <= 0) {
-            // Rim: a stroke along the outline's direction, warm where it faces the light, cool where it turns away.
-            const len = Math.hypot(px, py) || 1;
-            const tangent = Math.atan2(py, px) + Math.PI / 2;
-            const dir = ((Math.round(tangent / (Math.PI / 4)) % 4) + 4) % 4;
-            this.glyph[i] = EDGE_GLYPHS[dir].charCodeAt(0);
-            const k = 0.55 + 0.45 * coverage;
-            if (air) {
-              this.ink[i] = pack(air[0] * GAIN * 0.85 * k, air[1] * GAIN * 0.85 * k, air[2] * GAIN * 0.85 * k);
-            } else {
-              const facing = (px / len) * (lx / ll) - (py / len) * (ly / ll);
-              const warm = Math.max(0, facing);
-              const cool = Math.max(0, -facing);
-              this.ink[i] = pack((cr + 40 * warm) * k, (cg + 18 * warm) * k, (cb + 36 * cool) * k);
-            }
+          // Rim: a stroke along the outline's direction, warm where it faces the light, cool where it turns away.
+          const len = Math.hypot(px, py) || 1;
+          const tangent = Math.atan2(py, px) + Math.PI / 2;
+          const dir = ((Math.round(tangent / (Math.PI / 4)) % 4) + 4) % 4;
+          this.glyph[i] = EDGE_GLYPHS[dir].charCodeAt(0);
+          const k = 0.55 + 0.45 * coverage;
+          if (air) {
+            this.ink[i] = pack(air[0] * GAIN * 0.85 * k, air[1] * GAIN * 0.85 * k, air[2] * GAIN * 0.85 * k);
           } else {
-            // Ring seen thinner than a cell, or its faint edge.
-            this.glyph[i] = (lum > 0.12 ? "-:" : ".'").charCodeAt(Math.floor(hash3(c, r, 9) * 2));
-            const k = Math.min(1.6, 0.5 / Math.max(lum, 0.05));
-            this.ink[i] = pack(cr * k, cg * k, cb * k);
+            const facing = (px / len) * (lx / ll) - (py / len) * (ly / ll);
+            const warm = Math.max(0, facing);
+            const cool = Math.max(0, -facing);
+            this.ink[i] = pack((cr + 40 * warm) * k, (cg + 18 * warm) * k, (cb + 36 * cool) * k);
           }
         }
       }
