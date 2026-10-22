@@ -73,8 +73,10 @@ const NO_STROKE = 255;
 const BONE_GLYPHS = "=%";
 /** Dragons glint in ember colours rather than the sharks' rainbow. */
 const EMBERS = ["#ffb347", "#ff6a3d", "#ffd27a", "#ff8c42"];
-/** Interior dragon cells that catch an ember glint at any moment; the sharks use about 13%. */
-const DRAGON_SPARKLE = 0.03;
+/** Interior dragon cells that catch a glint at any moment; the sharks use about 13%. */
+const DRAGON_SPARKLE = 0.015;
+/** Glints on the hide are pale starlight, so they read like the stars around the dragon, not sparks. */
+const STARLIGHT = ["#f4f1e8", "#e8eef8", "#fbfaf5"];
 /** The dragons' hide tint: warm ivory in the light, falling to charcoal in shadow. */
 const IVORY: [number, number, number] = [1.1, 1.02, 0.88];
 /** Dragons farther than this (depth) are drawn as simplified silhouettes: no hide texture or glints. */
@@ -1010,13 +1012,13 @@ export class AsciiRenderer {
     }
   }
 
-  /** A soft ember glow around each open dragon eye (after pretext-playground). */
+  /** A soft cool glow around each open dragon eye (after pretext-playground). */
   private drawEyeGlow() {
     const { ctx } = this;
     for (const e of this.eyes) {
       const g = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, e.r);
-      g.addColorStop(0, "rgba(255,150,60,0.22)");
-      g.addColorStop(1, "rgba(255,120,40,0)");
+      g.addColorStop(0, "rgba(200,225,255,0.2)");
+      g.addColorStop(1, "rgba(180,210,255,0)");
       ctx.fillStyle = g;
       ctx.fillRect(e.x - e.r, e.y - e.r, e.r * 2, e.r * 2);
     }
@@ -1142,10 +1144,10 @@ export class AsciiRenderer {
   /**
    * One dragon cell, drawn the way ascii-sharks draws its sharks: a shaded block
    * with a dense glyph in near-black ink, so the hide reads as text, and a few
-   * cells glinting ember at any moment, re-rolled on a body-anchored key so the
+   * cells glinting pale starlight at any moment, re-rolled on a body-anchored key so the
    * glints ride with the skin and the glyph shapes never flip. Horns, spikes and
    * claws are a lighter shade of the hide; the wing membrane a darker one, with
-   * pale hatching; the eyes stay the single hottest cell.
+   * pale hatching; the ice-blue eyes stay the one coloured cell.
    */
   private drawDragonCell(
     ctx: CanvasRenderingContext2D,
@@ -1165,9 +1167,10 @@ export class AsciiRenderer {
     const cx = x + cw / 2;
     const cy = y + ch / 2 + 1;
     if (flag === FLAG_EYE) {
-      ctx.fillStyle = `rgb(${Math.round(255 * dim)},${Math.round(168 * dim)},${Math.round(64 * dim)})`;
+      // Pale ice blue: the one coloured cell on a monochrome dragon, cool like the starlight.
+      ctx.fillStyle = `rgb(${Math.round(214 * dim)},${Math.round(232 * dim)},${Math.round(255 * dim)})`;
       ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
-      ctx.fillStyle = "#2a1205";
+      ctx.fillStyle = "#0d1626";
       ctx.fillText("|", cx, cy);
       return;
     }
@@ -1223,7 +1226,7 @@ export class AsciiRenderer {
     let ink: string;
     const tick = Math.floor(t * 1.2 + (key % 997) / 97);
     const roll = sparkles ? hash3(key, tick, 7) : 1;
-    if (roll < DRAGON_SPARKLE) ink = EMBERS[key % EMBERS.length];
+    if (roll < DRAGON_SPARKLE) ink = STARLIGHT[key % STARLIGHT.length];
     else if (flag === FLAG_JAW || level < 70) ink = rgb(Math.max(level * 2.4, 120)); // pale ink on dark cells
     else ink = shade > 0.55 ? "#0e0f13" : "#1b1d24";
     ctx.fillStyle = ink;

@@ -16,10 +16,8 @@ import { TAU, angleDiff, clamp, rand, smoothstep } from "./math";
 
 export type PlanetName = "mercury" | "venus" | "earth" | "mars" | "jupiter" | "saturn" | "uranus" | "neptune";
 export type SatelliteName = "io" | "europa" | "ganymede" | "callisto" | "titan" | "phobos" | "deimos";
-/** The two largest bodies in the asteroid belt, the centrepieces of its stop. */
-export type DwarfName = "ceres" | "vesta";
-export type BodyName = PlanetName | DwarfName | "moon" | SatelliteName;
-export type Stop = PlanetName | "belt";
+export type BodyName = PlanetName | "moon" | SatelliteName;
+export type Stop = PlanetName;
 
 /** Semi-major axis (AU), eccentricity, longitude of perihelion and mean longitude at J2000 (deg), period (days). */
 interface Orbit {
@@ -30,7 +28,7 @@ interface Orbit {
   period: number;
 }
 
-const ORBITS: Record<PlanetName | DwarfName, Orbit> = {
+const ORBITS: Record<PlanetName, Orbit> = {
   mercury: { a: 0.387098, e: 0.20563, peri: 77.456, L0: 252.251, period: 87.969 },
   venus: { a: 0.723332, e: 0.006772, peri: 131.533, L0: 181.98, period: 224.701 },
   earth: { a: 1, e: 0.016709, peri: 102.947, L0: 100.464, period: 365.256 },
@@ -39,12 +37,7 @@ const ORBITS: Record<PlanetName | DwarfName, Orbit> = {
   saturn: { a: 9.5549, e: 0.055546, peri: 92.432, L0: 49.944, period: 10759.22 },
   uranus: { a: 19.2184, e: 0.046381, peri: 170.964, L0: 313.232, period: 30688.5 },
   neptune: { a: 30.1104, e: 0.009456, peri: 44.971, L0: 304.88, period: 60182 },
-  // Approximate J2000 elements for the dwarfs.
-  ceres: { a: 2.7675, e: 0.0758, peri: 153.8, L0: 160.1, period: 1680.5 },
-  vesta: { a: 2.3615, e: 0.0887, peri: 255.0, L0: 236.1, period: 1325.7 },
 };
-/** Drawn radius in rows of the belt's two dwarfs: large enough to carry craters, still smaller than any planet. */
-const DWARF_ROWS: Record<DwarfName, number> = { ceres: 3.1, vesta: 2.9 };
 
 /**
  * Mean radius (km), axial tilt from the orbit (deg), the ecliptic longitude the
@@ -60,8 +53,6 @@ const PHYSICAL: Record<BodyName, { radius: number; obliquity: number; poleLon: n
   saturn: { radius: 58232, obliquity: 26.73, poleLon: 79.5, day: 0.444 },
   uranus: { radius: 25362, obliquity: 97.77, poleLon: 257, day: -0.718 },
   neptune: { radius: 24622, obliquity: 28.32, poleLon: 319, day: 0.671 },
-  ceres: { radius: 470, obliquity: 4, poleLon: 0, day: 0.378 },
-  vesta: { radius: 263, obliquity: 29, poleLon: 0, day: 0.2226 },
   // Moons below are tidally locked: their day is their orbit.
   io: { radius: 1822, obliquity: 0, poleLon: 0, day: 1.769 },
   europa: { radius: 1561, obliquity: 0, poleLon: 0, day: 3.551 },
@@ -100,9 +91,7 @@ const LUNA_ROWS = 3.1;
 
 const BELT_INNER = 2.15;
 const BELT_OUTER = 3.3;
-const BELT_COUNT = 7000;
-/** The belt stop is shorter than a planet's. */
-const BELT_DWELL = 0.5;
+const BELT_COUNT = 2400;
 
 /** Simulated days per real second. A year takes about 24 minutes. */
 const DAYS_PER_SECOND = 0.25;
@@ -152,7 +141,7 @@ const SLOTS_AU = [0.387, 0.723, 1, 1.524, 2.7, 5.2, 9.54, 19.19, 30.07];
 /**
  * Each ring's distance from the Sun in gaps. The giants sit further apart than
  * the inner planets: their moon systems are wider than one gap, and at even
- * spacing Jupiter's moons drifted into the belt stop.
+ * spacing Jupiter's moons crowded into the next ring in.
  */
 const SLOT_POS = [1, 2, 3, 4, 5, 6.8, 8.4, 9.7, 10.9];
 /** Gap between neighbouring rings, as a fraction of the viewport's long side. */
@@ -165,7 +154,8 @@ const SIZE_EXPONENT = 0.4;
 const MOON_DISTANCE = 3.8;
 
 /** Itinerary, Sun outward; the camera walks it there and back. */
-const STOPS: Stop[] = ["earth", "mars", "belt", "jupiter", "saturn", "uranus", "neptune"];
+/** The belt isn't a stop: the camera crosses it between Mars and Jupiter. */
+const STOPS: Stop[] = ["earth", "mars", "jupiter", "saturn", "uranus", "neptune"];
 const DWELL: [number, number] = [300, 600];
 /**
  * Travel between stops takes time in proportion to the distance flown (px of
@@ -280,7 +270,7 @@ export class SolarSystem {
     this.stop = Math.max(0, STOPS.indexOf(options.focus ?? "earth"));
     this.look = options.look;
     if (this.look) this.hold = true;
-    this.dwellLeft = this.nextDwell() * (STOPS[this.stop] === "belt" ? BELT_DWELL : 1);
+    this.dwellLeft = this.nextDwell();
     this.bodies = (Object.keys(PHYSICAL) as BodyName[]).map((name) => ({
       name,
       x: 0,
@@ -292,7 +282,7 @@ export class SolarSystem {
       ref: [1, 0, 0],
       spin: 0,
       visible: false,
-      lumpy: name === "vesta" || (name in SATELLITES && SATELLITES[name as SatelliteName].lumpy),
+      lumpy: name in SATELLITES && SATELLITES[name as SatelliteName].lumpy,
       pos: [0, 0, 0],
     }));
     for (let i = 0; i < BELT_COUNT; i++) {
@@ -345,9 +335,7 @@ export class SolarSystem {
 
   private stopPose(i: number) {
     const s = this.look ?? STOPS[i];
-    // The belt stop visits Ceres on the way out and Vesta on the way back.
-    const target = s === "belt" ? (this.direction > 0 ? "ceres" : "vesta") : s;
-    const h = heliocentric(ORBITS[target], this.days);
+    const h = heliocentric(ORBITS[s], this.days);
     return { r: this.orbitRadius(h.r), angle: h.theta };
   }
 
@@ -379,7 +367,6 @@ export class SolarSystem {
     const path = Math.hypot(to.r - this.fromR, ((to.r + this.fromR) / 2) * (this.toAngle - this.fromAngle));
     this.travelTime = clamp(path / TRAVEL_SPEED, TRAVEL_MIN, TRAVEL_MAX);
     this.travel = this.travelTime;
-    if (STOPS[this.stop] === "belt") this.dwellLeft *= BELT_DWELL;
     this.dwellLeft = this.nextDwell();
   }
 
@@ -407,7 +394,7 @@ export class SolarSystem {
 
     for (const b of this.bodies) {
       if (!(b.name in ORBITS)) continue;
-      const h = heliocentric(ORBITS[b.name as PlanetName | DwarfName], this.days);
+      const h = heliocentric(ORBITS[b.name as PlanetName], this.days);
       const r = this.orbitRadius(h.r);
       const ang = h.theta - this.camAngle;
       this.setBody(b, r * Math.cos(ang), r * Math.sin(ang), 0);
@@ -465,7 +452,7 @@ export class SolarSystem {
     b.depth = p.depth;
     // Small planets (Mercury, Mars) are floored so their surfaces have room for detail.
     const floor =
-      b.name in DWARF_ROWS ? DWARF_ROWS[b.name as DwarfName] : b.name in ORBITS ? MIN_PLANET_ROWS : b.name === "moon" ? LUNA_ROWS : 0;
+      b.name in ORBITS ? MIN_PLANET_ROWS : b.name === "moon" ? LUNA_ROWS : 0;
     b.r = this.rowHeight * Math.max(floor, EARTH_ROWS * Math.pow(phys.radius / PHYSICAL.earth.radius, SIZE_EXPONENT));
     b.light = KEY_LIGHT;
     // Spin axes stay fixed in space while the camera turns, tilted by the obliquity.
