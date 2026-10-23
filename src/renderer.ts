@@ -1059,7 +1059,9 @@ export class AsciiRenderer {
 
       if (flag === FLAG_EDGE && shape.dragon) {
         // The silhouette's outer ring: no block, a soft glyph bright enough to round off the steps.
-        const set = shade >= 0.5 ? EDGE_HEAVY : EDGE_LIGHT;
+        // Cells the body barely touches stay empty: a lone tick there frays the outline.
+        if (shade < 0.4) continue;
+        const set = shade >= 0.6 ? EDGE_HEAVY : ".";
         const g = (95 + shade * 105) * dim;
         ctx.fillStyle = `rgb(${Math.round(g * tr)},${Math.round(g * tg)},${Math.min(255, Math.round(g * tb + 6))})`;
         ctx.fillText(set[(key >>> 8) % set.length], x + cw / 2, y + ch / 2 + 1);
@@ -1192,6 +1194,27 @@ export class AsciiRenderer {
     let pale = 0;
     let glyph: string;
     let sparkles = !distant;
+    if (distant) {
+      // A far dragon is a silhouette with an eye: no ridge, bones, hatching or teeth, which at
+      // its size only add noise. Its hide keeps the ramp at low contrast; horns stay pale.
+      const membrane = flag === FLAG_WING || flag === FLAG_BONE;
+      if (membrane) level = (34 + shade * 110) * fade * 0.85;
+      // The head is the brightest part of a far dragon, so which way it flies reads at a glance.
+      else if (this.sharkS[i] < 0.12) level *= 1.3;
+      else if (flag === FLAG_HORN) {
+        level = (140 + shade * 90) * fade;
+        pale = 0.45;
+      }
+      glyph = membrane ? "." : SKIN_RAMP[clamp(Math.floor((1 - shade) * (SKIN_RAMP.length - 0.01)), 0, SKIN_RAMP.length - 1)];
+      const mixD = (v: number) => v + (1 - v) * pale;
+      const rgbD = (l: number) =>
+        `rgb(${Math.min(255, Math.round(l * mixD(tr)))},${Math.min(255, Math.round(l * mixD(tg)))},${Math.min(255, Math.round(l * mixD(tb) + 4))})`;
+      ctx.fillStyle = rgbD(level);
+      ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
+      ctx.fillStyle = rgbD(level * (membrane ? 1.8 : 0.6));
+      ctx.fillText(glyph, cx, cy);
+      return;
+    }
     if (flag === FLAG_RIDGE) {
       // The spine ridge is the brightest stripe on the back.
       level = (125 + shade * 105) * fade;
@@ -1203,8 +1226,8 @@ export class AsciiRenderer {
       sparkles = false;
     } else if (flag === FLAG_WING) {
       level = (34 + shade * 110) * fade * 0.85;
-      // Sparse hatching across the membrane; most cells carry only a dot.
-      glyph = (key >>> 9) % 3 === 0 ? "-" : ".";
+      // A plain dotted membrane: the bones carry the wing's structure.
+      glyph = ".";
       sparkles = false;
     } else if (flag === FLAG_BONE) {
       level = (85 + shade * 115) * fade;
@@ -1220,9 +1243,6 @@ export class AsciiRenderer {
       level *= 0.45;
       glyph = ".";
       sparkles = false;
-    } else if (distant) {
-      // Far dragons are silhouettes with an eye: texture would only add noise at that size.
-      glyph = ":";
     } else {
       // The sharks' skin ramp, dense in shadow, with a little body-anchored jitter.
       const jitter = ((key >>> 4) % 3) - 1;

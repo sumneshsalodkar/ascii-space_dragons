@@ -171,7 +171,7 @@ export function sampleDragonBody(s: number, a: number, L: number, cell: number, 
     } else if (s < 0.105 && across > 0.78) {
       out.part = Part.Jaw;
       out.shade = 0.5;
-    } else if (s > 0.135 && s < 0.9 && across < Math.max(0.12, (0.5 * cell) / w)) {
+    } else if (s > 0.135 && s < 0.9 && across < Math.max(0.06, (0.3 * cell) / w)) {
       // One continuous ridge down the spine, a little lighter than the hide around it.
       out.part = Part.Ridge;
       out.shade = Math.min(1, out.shade + 0.12 * (1 - smoothstep(0.5, 0.9, s)));
@@ -254,10 +254,10 @@ export function sampleWing(
   // A raised or inside wing is drawn simpler: its arm and leading finger only, no veins,
   // so the far side doesn't turn into a tangle of strokes.
   const simple = dim > 0.2;
-  // Bones are at least a cell thick, so they read as solid struts, and may stand
-  // a little proud of the membrane's edge.
-  const arm = Math.max(0.012 * L, 0.6 * cell);
-  const finger = Math.max(0.008 * L, 0.5 * cell);
+  // Bones are one cell wide: a single clean stroke along each, where thicker struts
+  // doubled up into bands of slashes.
+  const arm = Math.max(0.008 * L, 0.4 * cell);
+  const finger = Math.max(0.006 * L, 0.32 * cell);
   for (const [bones, r0, r1] of [
     [ARM, arm, arm],
     [simple ? FINGERS.slice(0, 1) : FINGERS, finger, finger * 0.6],
@@ -266,6 +266,13 @@ export function sampleWing(
       const [pb, po] = wing[i];
       const [qb, qo] = wing[j];
       if (inCapsule(b, outward, pb * L, po * sy, qb * L, qo * sy, r0, r1)) {
+        if (bones !== ARM) {
+          // Fingers read as lighter lines through the membrane, not strokes: only the arm,
+          // the wing's leading edge, carries stroke glyphs, so the wing has one clear line.
+          out.part = Part.Wing;
+          out.shade = clamp(0.62 - dim * 0.5, 0.2, 1);
+          return true;
+        }
         out.part = Part.Bone;
         out.shade = clamp(0.92 - dim, 0.25, 1);
         out.back = (qb - pb) * L;
