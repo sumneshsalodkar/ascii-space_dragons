@@ -13,7 +13,7 @@ import { DRAGON_REACH, EYE_S, Part, SHOULDER, WING_TIP, bodyHalfWidth, dragonHal
 import { clamp, hash3, smoothstep } from "./math";
 import { SolarSystem, type SolarOptions } from "./solar";
 import { DUST_RGB, STAR_RGB, Space } from "./space";
-import { SHARK_NODES, posedPhase, wingReach, type Shark, type SharkKind, type World } from "./world";
+import { SHARK_NODES, wingLift, wingReach, type Shark, type SharkKind, type World } from "./world";
 
 const ALPHA_LEVELS = 6;
 const FISH_ALPHAS = [0.28, 0.42, 0.58, 0.74, 0.9];
@@ -406,6 +406,7 @@ export class AsciiRenderer {
   private wingLeft = 1;
   private wingRight = 1;
   private sweep = 0;
+  private spread = 0;
   private dimLeft = 0;
   private dimRight = 0;
   private blink = false;
@@ -710,7 +711,7 @@ export class AsciiRenderer {
         const lat = -dx * this.hy + dy * this.hx;
         const right = lat > 0;
         const reach = right ? this.wingRight : this.wingLeft;
-        if (!sampleWing(back, Math.abs(lat), L, cell, reach, this.sweep, right ? this.dimRight : this.dimLeft, hit)) return false;
+        if (!sampleWing(back, Math.abs(lat), L, cell, reach, this.sweep, right ? this.dimRight : this.dimLeft, this.spread, hit)) return false;
         this.hitS = SHOULDER + back / L;
         this.hitV = lat;
         if (hit.part === Part.Bone) {
@@ -836,8 +837,13 @@ export class AsciiRenderer {
     for (let order = 0; order < sharks.length; order++) {
       const sh = sharks[order];
       const owner = order + 1;
-      // Dragons bob with each wingbeat: rising toward the viewer reads, from above, as growing slightly.
-      const L = SHAPES[sh.kind].dragon ? sh.length * (1 + 0.025 * sh.flap * Math.sin(posedPhase(sh.wingPhase) - 0.6)) : sh.length;
+      // Seen from above, a dragon rising toward the viewer grows slightly. Each downstroke lifts
+      // the body and each upstroke lets it sink (the eagle study's counter-motion), and while
+      // gliding it breathes, a faint slow swell, so it is never perfectly still.
+      const lift = wingLift(sh.wingPhase);
+      const L = SHAPES[sh.kind].dragon
+        ? sh.length * (1 - 0.03 * sh.flap * lift + 0.006 * (1 - sh.flap) * Math.sin(t * 1.3 + sh.id * 2))
+        : sh.length;
       const N = SHARK_NODES;
       const n = sh.nodes;
       const swim = clamp(sh.speed / 60, 0.4, 1.4);
@@ -855,8 +861,9 @@ export class AsciiRenderer {
         const tl = Math.hypot(tx, ty) || 1;
         tx /= tl;
         ty /= tl;
-        const amp = L * 0.05 * (this.shape.dragon ? dragonSway(s) : 0.1 + 0.9 * Math.pow(s, 1.8)) * swim;
-        const off = amp * Math.sin(sh.phase - s * 5.2);
+        // Dragons: no swimming ripple, just the tail trailing in a long, slow S.
+        const amp = this.shape.dragon ? L * 0.05 * dragonSway(s) : L * 0.05 * (0.1 + 0.9 * Math.pow(s, 1.8)) * swim;
+        const off = amp * Math.sin(sh.phase - s * (this.shape.dragon ? 3.4 : 5.2));
         spine[k * 2] = n[k * 2] - ty * off;
         spine[k * 2 + 1] = n[k * 2 + 1] + tx * off;
       }
@@ -886,10 +893,11 @@ export class AsciiRenderer {
         this.wingRight = reach * (1 - bankW);
         this.wingLeft = reach * (1 + bankW);
         // Each upstroke sweeps the hands back and lifts the wings out of the light.
-        const pose = Math.sin(posedPhase(sh.wingPhase));
-        const upstroke = sh.flap * (0.5 + 0.5 * pose);
+        const upstroke = sh.flap * (0.5 + 0.5 * lift);
         this.sweep = 0.04 + 0.3 * sh.tuck + 0.12 * upstroke;
-        const raised = 0.3 * sh.flap * pose;
+        // On the downstroke the wingtips spread apart; folded wings close them.
+        this.spread = sh.flap * (0.5 - 0.5 * lift) * (1 - sh.tuck);
+        const raised = 0.3 * sh.flap * lift;
         this.dimRight = raised + Math.max(0, bankW) * 0.4;
         this.dimLeft = raised + Math.max(0, -bankW) * 0.4;
         this.blink = (t + sh.id * 1.3) % 5.2 > 5.0;
@@ -988,8 +996,11 @@ export class AsciiRenderer {
           if (i < 0 || !sharkFlag[i] || sharkFlag[i] === FLAG_EDGE || sharkOwner[i] !== owner) continue;
           sharkFlag[i] = FLAG_EYE;
           sharkShade[i] = 1;
+          // A dark socket round the eye, brow included, so the white eye reads as set into the skull.
           for (const j of [i - 1, i + 1, i - cols, i + cols]) {
-            if (j >= 0 && j < sharkFlag.length && sharkFlag[j] === FLAG_BODY) sharkShade[j] *= 0.55;
+            if (j >= 0 && j < sharkFlag.length && sharkOwner[j] === owner && (sharkFlag[j] === FLAG_BODY || sharkFlag[j] === FLAG_RIDGE)) {
+              sharkShade[j] *= 0.4;
+            }
           }
         }
       }

@@ -20,15 +20,15 @@ export const SHOULDER = 0.27;
 
 /** Half-width of the body along the spine as a fraction of length, s ∈ [0, 1] snout → tail tip. */
 export function dragonHalfWidth(s: number) {
-  if (s < 0.03) return 0.03 + (0.025 * s) / 0.03; // snout
+  if (s < 0.03) return 0.012 + (0.043 * s) / 0.03; // snout, tapering to a point
   if (s < 0.11) return 0.055 + 0.01 * Math.sin(((s - 0.03) / 0.08) * Math.PI); // skull and jaw
-  if (s < 0.135) return 0.055 - (0.009 * (s - 0.11)) / 0.025; // throat
-  if (s < 0.22) return 0.046 + (0.004 * (s - 0.135)) / 0.085; // neck: about 0.7 of the skull
+  if (s < 0.135) return 0.055 - (0.017 * (s - 0.11)) / 0.025; // throat
+  if (s < 0.22) return 0.038 + (0.012 * (s - 0.135)) / 0.085; // neck: pinched to about 0.6 of the skull
   if (s < 0.5) return 0.05 + 0.036 * Math.sin(((s - 0.22) / 0.28) * Math.PI); // chest and belly
   if (s < 0.57) return 0.05 - (0.012 * (s - 0.5)) / 0.07; // hips
-  // Tail: a quadratic taper that keeps the base full, down to a floor of about 15% of the chest.
+  // Tail: thins evenly from the hips to a floor of about 15% of the chest.
   const t = Math.min(1, (s - 0.57) / 0.41);
-  return 0.013 + 0.025 * (1 - t * t);
+  return 0.011 + 0.027 * Math.pow(1 - t, 1.3);
 }
 
 /**
@@ -38,7 +38,7 @@ export function dragonHalfWidth(s: number) {
  * 1.5 cells across.
  */
 function minHalfCells(s: number) {
-  if (s < 0.03) return 1.2 + (0.8 * s) / 0.03;
+  if (s < 0.03) return 0.6 + (1.4 * s) / 0.03;
   if (s < 0.11) return 2.0;
   if (s < 0.135) return 2.0 - (1.0 * (s - 0.11)) / 0.025;
   if (s < 0.22) return 1.0;
@@ -57,9 +57,10 @@ export function bodyHalfWidth(s: number, L: number, cell: number) {
  * on, growing down the tail.
  */
 export function dragonSway(s: number) {
-  if (s < 0.2) return 0.12 * (1 - s / 0.2);
+  // A flier's body is stiff: the head holds steady and the chest the wings hang on doesn't
+  // bend; only the tail trails in a slow S (no swimming ripple, after ascii-birds' rigid raptors).
   if (s < 0.5) return 0;
-  return (0.1 + 0.9 * Math.pow(s, 1.8)) * smoothstep(0.5, 0.72, s);
+  return 0.6 * Math.pow(s, 1.6) * smoothstep(0.5, 0.75, s);
 }
 
 /**
@@ -73,11 +74,11 @@ const WING: [number, number][] = [
   [0.0, 0.17], // elbow
   [0.02, 0.21], // wrist
   [0.09, 0.4], // first finger tip (wing tip), swept back
-  [0.15, 0.26], // scallop
-  [0.21, 0.3], // second finger tip
-  [0.22, 0.16], // scallop
-  [0.28, 0.15], // third finger tip
-  [0.21, 0.05], // root, trailing edge
+  [0.17, 0.24], // scallop, cut deep
+  [0.22, 0.3], // second finger tip
+  [0.25, 0.14], // scallop, cut deep
+  [0.29, 0.15], // third finger tip
+  [0.2, 0.05], // root, trailing edge
 ];
 /** Arm (root → elbow → wrist) and finger bones (wrist → each finger tip). */
 const ARM: [number, number][] = [
@@ -91,6 +92,8 @@ const FINGERS: [number, number][] = [
 ];
 /** The wingtip, for trails. */
 export const WING_TIP = WING[3];
+/** First outline point past the wrist: the fingers and scallops, which fan open on a downstroke. */
+const FAN_FROM = 3;
 
 export const enum Part {
   None,
@@ -178,26 +181,27 @@ export function sampleDragonBody(s: number, a: number, L: number, cell: number, 
     }
     return true;
   }
-  if (s > 0.6 && s < 0.93) {
-    // Spikes along the tail's edges, every few cells, shrinking toward the tip.
-    const period = Math.max(0.08 * L, 3.6 * cell);
+  if (s > 0.62 && s < 0.86) {
+    // A few spikes along the tail's edges, well spaced, shrinking toward the tip.
+    const period = Math.max(0.11 * L, 5 * cell);
     const f = (u % period) / period;
-    const len = Math.max(0.022 * L, 1.1 * cell) * (1 - 0.5 * (s - 0.6) / 0.33);
-    if (f < 0.4 && a > w && a < w + len * (1 - Math.abs(f - 0.2) / 0.2)) {
+    const len = Math.max(0.02 * L, 1.0 * cell) * (1 - 0.5 * (s - 0.62) / 0.24);
+    if (f < 0.3 && a > w && a < w + len * (1 - Math.abs(f - 0.15) / 0.15)) {
       out.part = Part.Spike;
       out.shade = 0.8;
       return true;
     }
   }
-  if (s > 0.9) {
-    // A barbed arrowhead at the tip: two swept-back barbs and a notch, in bone.
-    const tipU = 0.985 * L;
-    const barbU = tipU - Math.max(0.075 * L, 3.2 * cell);
-    const notchU = tipU - Math.max(0.045 * L, 2 * cell);
-    const barbA = Math.max(0.045 * L, 1.8 * cell);
-    if (inPolygon(u, a, [[tipU / L, 0], [barbU / L, barbA / L], [notchU / L, 0.5 * w / L], [notchU / L, 0]], L, L)) {
+  if (s > 0.86) {
+    // A small spade at the tip: a leaf, widest a little behind its point.
+    const tipU = 0.99 * L;
+    const len = Math.max(0.09 * L, 4 * cell);
+    const wide = Math.max(0.04 * L, 2 * cell);
+    if (
+      inPolygon(u, a, [[tipU / L, 0], [(tipU - 0.5 * len) / L, wide / L], [(tipU - 0.85 * len) / L, (0.55 * wide) / L], [(tipU - len) / L, 0]], L, L)
+    ) {
       out.part = Part.Spike;
-      out.shade = u > tipU - 1.2 * cell ? 1 : 0.82;
+      out.shade = 0.85;
       return true;
     }
   }
@@ -228,24 +232,39 @@ export function sampleDragonBody(s: number, a: number, L: number, cell: number, 
  * from the centre line). reach shortens the span; sweep pushes the hand back
  * (each upstroke, and folding); dim darkens a raised or inside wing.
  */
-export function sampleWing(back: number, outward: number, L: number, cell: number, reach: number, sweep: number, dim: number, out: DragonHit): boolean {
+export function sampleWing(
+  back: number,
+  outward: number,
+  L: number,
+  cell: number,
+  reach: number,
+  sweep: number,
+  dim: number,
+  spread: number,
+  out: DragonHit,
+): boolean {
   const sy = L * reach;
+  // On a downstroke the fingers fan apart: each later finger and scallop swings further back.
+  const wing = spread > 0 ? fanned(spread) : WING;
   // Sweep moves the outer wing back, more toward the tip.
   const p = clamp(outward / (0.4 * sy || 1), 0, 1);
   const b = back - sweep * L * Math.pow(p, 1.6);
   if (b < -0.05 * L || b > 0.31 * L) return false;
-  const inside = inPolygon(b, outward, WING, L, sy);
+  const inside = inPolygon(b, outward, wing, L, sy);
+  // A raised or inside wing is drawn simpler: its arm and leading finger only, no veins,
+  // so the far side doesn't turn into a tangle of strokes.
+  const simple = dim > 0.2;
   // Bones are at least a cell thick, so they read as solid struts, and may stand
   // a little proud of the membrane's edge.
   const arm = Math.max(0.012 * L, 0.6 * cell);
   const finger = Math.max(0.008 * L, 0.5 * cell);
   for (const [bones, r0, r1] of [
     [ARM, arm, arm],
-    [FINGERS, finger, finger * 0.6],
+    [simple ? FINGERS.slice(0, 1) : FINGERS, finger, finger * 0.6],
   ] as const) {
     for (const [i, j] of bones) {
-      const [pb, po] = WING[i];
-      const [qb, qo] = WING[j];
+      const [pb, po] = wing[i];
+      const [qb, qo] = wing[j];
       if (inCapsule(b, outward, pb * L, po * sy, qb * L, qo * sy, r0, r1)) {
         out.part = Part.Bone;
         out.shade = clamp(0.92 - dim, 0.25, 1);
@@ -256,7 +275,7 @@ export function sampleWing(back: number, outward: number, L: number, cell: numbe
     }
   }
   // A hooked claw on the wrist, pointing forward.
-  const [wb, wo] = WING[2];
+  const [wb, wo] = wing[2];
   const clawLen = Math.max(0.045 * L, 1.6 * cell);
   if (inCapsule(b, outward, wb * L, wo * sy, wb * L - clawLen, wo * sy + clawLen * 0.35, 0.5 * cell, 0.2 * cell)) {
     out.part = Part.Spike;
@@ -268,8 +287,8 @@ export function sampleWing(back: number, outward: number, L: number, cell: numbe
   // and brightest along the leading edge (as ascii-birds lights its wings).
   let shade = 0.3 + 0.32 * p - dim * 0.5;
   for (let k = 0; k < 3; k++) {
-    const [pb, po] = WING[k];
-    const [qb, qo] = WING[k + 1];
+    const [pb, po] = wing[k];
+    const [qb, qo] = wing[k + 1];
     if (inCapsule(b, outward, pb * L, po * sy, qb * L, qo * sy, 1.6 * cell, 1.6 * cell)) {
       shade += 0.18;
       break;
@@ -277,8 +296,8 @@ export function sampleWing(back: number, outward: number, L: number, cell: numbe
   }
   // Faint veins fanning out from the wrist between the finger bones (no reference draws these; our own).
   const ang = Math.atan2(outward - wo * sy, b - wb * L);
-  const fingerAngles = FINGERS.map(([, j]) => Math.atan2((WING[j][1] - wo) * sy, (WING[j][0] - wb) * L));
-  for (let k = 0; k < fingerAngles.length - 1; k++) {
+  const fingerAngles = FINGERS.map(([, j]) => Math.atan2((wing[j][1] - wo) * sy, (wing[j][0] - wb) * L));
+  for (let k = 0; !simple && k < fingerAngles.length - 1; k++) {
     const mid = (fingerAngles[k] + fingerAngles[k + 1]) / 2;
     const dist = Math.hypot(outward - wo * sy, b - wb * L);
     if (dist > 2 * cell && Math.abs(ang - mid) * dist < 0.35 * cell) {
@@ -289,6 +308,11 @@ export function sampleWing(back: number, outward: number, L: number, cell: numbe
   out.part = Part.Wing;
   out.shade = clamp(shade, 0.08, 1);
   return true;
+}
+
+/** The wing outline with its fingers fanned open by spread (0..1). */
+function fanned(spread: number): [number, number][] {
+  return WING.map(([b, o], i) => (i >= FAN_FROM && i < WING.length - 1 ? [b + spread * 0.022 * (i - FAN_FROM + 1), o] : [b, o]));
 }
 
 /** How far any part of the dragon reaches from its spine, as a fraction of L. */

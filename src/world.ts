@@ -13,7 +13,7 @@
  * so stragglers get picked off. Eaten fish come back later as new schools
  * swimming in from the edges, which keeps the population steady.
  */
-import { angleDiff, clamp, current, rand, randInt, smoothstep, TAU } from "./math";
+import { angleDiff, clamp, current, rand, randInt, TAU } from "./math";
 import { pickSpecies, SPECIES } from "./species";
 
 /** Spine joints; enough that a long tail sways in a smooth curve rather than in steps. */
@@ -26,7 +26,7 @@ export type SharkKind = "classic" | "hammerhead" | "zebra" | "tiger" | "greatham
 export type SharkSpec = { kind: SharkKind; size: number };
 
 // One big hero dragon and two far, smaller ones: few enough to stay calm behind text,
-// and the hero large enough (about 40 cells of wingspan) for its fingers and scales to read.
+// and the hero large enough (30-odd cells of wingspan) for its fingers to read.
 const DEFAULT_SHARKS: SharkSpec[] = [
   { kind: "crimson", size: 1 },
   { kind: "emerald", size: 0.6 },
@@ -79,36 +79,69 @@ export interface Shark {
   flap: number;
   /** Dragons: 0 wings spread → 1 folded into a dive. */
   tuck: number;
+  /** Dragons: seconds of glide left, then wingbeats left in the coming burst. */
+  glideLeft: number;
+  beatsLeft: number;
+  /** Dragons: seconds left in a folded-wing dive (0 when not diving), and until the next. */
+  diveLeft: number;
+  nextDive: number;
 }
 
 /**
- * How much of a dragon's wing reach shows right now: each beat shortens it
- * (the wing rises out of view) and folding shortens it further. After
- * ascii-birds by FP2003, whose birds lose up to half; dragons lose at most
- * 30%, so a raised wing never thins below a cell.
+ * How much of a dragon's wing reach shows right now: a raised wing (seen from
+ * above) shortens and folding shortens it further. After ascii-birds by
+ * FP2003; dragons lose at most 20% to a beat, so the wing reads as lifting
+ * at the tips rather than shrinking whole.
  */
 export function wingReach(sh: Shark) {
-  return (1 - 0.62 * sh.tuck) * (1 - 0.3 * sh.flap * (0.5 + 0.5 * Math.sin(posedPhase(sh.wingPhase))));
+  return (1 - 0.62 * sh.tuck) * (1 - 0.2 * sh.flap * (0.5 + 0.5 * wingLift(sh.wingPhase)));
+}
+
+/** Share of each wingbeat spent on the downstroke; the upstroke recovers more slowly. */
+const DOWNSTROKE = 0.38;
+
+/**
+ * Wing height through a beat, +1 raised to −1 down: a quick, powerful
+ * downstroke and a slower recovery (the eagle and jellyfish studies in
+ * kim-wing's ascii-animation), eased at both ends so the wing hangs for a
+ * moment at the top and bottom of each stroke.
+ */
+export function wingLift(phase: number) {
+  const f = (((phase / TAU) % 1) + 1) % 1;
+  return f < DOWNSTROKE ? Math.cos((Math.PI * f) / DOWNSTROKE) : -Math.cos((Math.PI * (f - DOWNSTROKE)) / (1 - DOWNSTROKE));
+}
+
+/** The wingbeat phase at which wings are level, mid-downstroke: where a glide holds them. */
+const GLIDE_POSE = (DOWNSTROKE / 2) * TAU;
+
+/** Whether the wing is in its downstroke, the part of the beat that drives the dragon forward. */
+export function inDownstroke(phase: number) {
+  return (((phase / TAU) % 1) + 1) % 1 < DOWNSTROKE;
 }
 
 /**
- * The wingbeat snapped to three key poses (downstroke, glide, upstroke), each
- * held for a moment with an eased move to the next, the way Stone Story RPG
- * animates by keyframe: a wing that drifts through every in-between makes its
- * edge glyphs flicker, while held poses read as deliberate beats.
+ * How each dragon flies (after ascii-birds' per-species flight table): glide
+ * length between bursts, wingbeats per burst, beat rate, turning and diving.
+ * The big hero is slow and heavy and soars more; the small ones flap more and
+ * turn tighter.
  */
-export function posedPhase(phase: number) {
-  const seg = TAU / 3;
-  const k = Math.floor(phase / seg);
-  return (k + smoothstep(0.4, 1, phase / seg - k)) * seg;
+interface Flight {
+  glide: [number, number];
+  beats: [number, number];
+  beatRate: number;
+  agility: number;
+  /** Seconds between dives, roughly. */
+  diveEvery: number;
 }
+const FLIGHT: Record<DragonKind, Flight> = {
+  crimson: { glide: [6, 11], beats: [2, 3], beatRate: 0.75, agility: 0.7, diveEvery: 70 },
+  emerald: { glide: [4, 8], beats: [3, 4], beatRate: 1, agility: 1, diveEvery: 50 },
+  violet: { glide: [3, 6], beats: [3, 5], beatRate: 1.15, agility: 1.2, diveEvery: 40 },
+  gold: { glide: [4, 8], beats: [3, 4], beatRate: 1, agility: 1, diveEvery: 55 },
+};
 
 const DRAGON_KINDS = new Set<SharkKind>(["crimson", "emerald", "violet", "gold"]);
 
-/** Share of time a dragon spends in bursts of wingbeats rather than its slow cruising beat. */
-const FLAPPING = 0.35;
-/** Wingbeat strength while cruising between bursts. */
-const CRUISE_FLAP = 0.45;
 
 export interface WorldEvent {
   kind: "eat" | "splash";
@@ -182,8 +215,9 @@ export class World {
     this.sharks = [];
     for (let i = 0; i < sharkCount; i++) {
       const { kind, size } = this.sharkSpecs[i];
-      // Dragons are drawn larger than sharks, so a face fits in a head about 5 cells across.
-      const length = baseLength * size * (DRAGON_KINDS.has(kind) ? 1.45 : 1);
+      // Dragons are drawn larger than sharks, so a face fits, but the hero still leaves
+      // most of a small window clear.
+      const length = baseLength * size * (DRAGON_KINDS.has(kind) ? 1.2 : 1);
       const orbitRadius = minSide * rand(0.28, 0.4);
       const a = (i / sharkCount) * TAU + rand(-0.4, 0.4);
       const orbitDir: 1 | -1 = i % 2 === 0 ? 1 : -1;
@@ -215,6 +249,10 @@ export class World {
         wingPhase: rand(0, TAU),
         flap: 0,
         tuck: 0,
+        glideLeft: rand(1, 5),
+        beatsLeft: 0,
+        diveLeft: 0,
+        nextDive: rand(20, 60),
       });
     }
     // Smaller (farther) sharks draw first so the big one swims over them.
@@ -604,24 +642,25 @@ export class World {
       }
 
       const desired = Math.atan2(dy, dx);
-      // Sharks can't pivot on the spot: the turning circle grows with speed.
-      const agility = Math.min(hunting ? 1.7 + closing : 0.8, sh.speed / (L * 0.22));
+      const fl = DRAGON_KINDS.has(sh.kind) ? FLIGHT[sh.kind as DragonKind] : null;
+      // Can't pivot on the spot: the turning circle grows with speed. A dragon in a
+      // folded-wing dive barely steers.
+      const agility = fl
+        ? Math.min(0.8 * fl.agility, sh.speed / (L * 0.22)) * (1 - 0.5 * sh.tuck)
+        : Math.min(hunting ? 1.7 + closing : 0.8, sh.speed / (L * 0.22));
       const maxTurn = agility * dt;
       const turned = clamp(angleDiff(sh.heading, desired), -maxTurn, maxTurn);
       sh.heading += turned;
       sh.turn += (turned / dt - sh.turn) * Math.min(1, dt * 3);
 
       const cruise = 30 + L * 0.04;
-      const targetSpeed = hunting ? cruise * (1.45 + closing * 1.5) : cruise;
-      sh.speed += (targetSpeed - sh.speed) * Math.min(1, dt * 1.1);
-      sh.phase += dt * (2 + sh.speed / 24);
-
-      // Wings: a slow cruising beat, with bursts on each dragon's own timer and through
-      // hard turns; bigger dragons beat more slowly.
-      const burst = Math.sin(time * 0.45 + sh.id * 2.1) > 1 - 2 * FLAPPING;
-      const flapTarget = burst || Math.abs(sh.turn) > 0.8 ? 0.9 : CRUISE_FLAP;
-      sh.flap += (flapTarget - sh.flap) * Math.min(1, dt * 2.5);
-      sh.wingPhase += dt * (3 + 900 / (L + 60)) * (0.25 + sh.flap);
+      if (fl) {
+        this.flyDragon(sh, fl, cruise, dt);
+      } else {
+        const targetSpeed = hunting ? cruise * (1.45 + closing * 1.5) : cruise;
+        sh.speed += (targetSpeed - sh.speed) * Math.min(1, dt * 1.1);
+        sh.phase += dt * (2 + sh.speed / 24);
+      }
 
       nodes[0] += Math.cos(sh.heading) * sh.speed * dt;
       nodes[1] += Math.sin(sh.heading) * sh.speed * dt;
@@ -658,6 +697,58 @@ export class World {
         }
       }
     }
+  }
+
+  /**
+   * A dragon's wings and airspeed: long glides that slowly bleed speed, broken
+   * by a few slow wingbeats whose downstrokes drive it forward, and now and
+   * then a folded-wing dive that trades steering for speed (ascii-birds' stoop;
+   * agent-petrel's glide-then-beat rhythm). Bigger dragons beat more slowly.
+   */
+  private flyDragon(sh: Shark, fl: Flight, cruise: number, dt: number) {
+    if (sh.diveLeft > 0) {
+      sh.diveLeft = Math.max(0, sh.diveLeft - dt);
+    } else if ((sh.nextDive -= dt) <= 0) {
+      sh.diveLeft = rand(1.4, 2.4);
+      sh.nextDive = fl.diveEvery * rand(0.6, 1.4);
+      sh.beatsLeft = 0;
+    }
+    const diving = sh.diveLeft > 0;
+    if (!diving && sh.beatsLeft <= 0) {
+      sh.glideLeft -= dt;
+      if (sh.glideLeft <= 0) {
+        sh.beatsLeft = randInt(fl.beats[0], fl.beats[1]);
+        sh.glideLeft = rand(fl.glide[0], fl.glide[1]);
+      }
+    }
+    const flapping = sh.beatsLeft > 0 && !diving;
+    sh.flap += ((flapping ? 1 : 0) - sh.flap) * Math.min(1, dt * 3);
+    sh.tuck += ((diving ? 0.8 : 0) - sh.tuck) * Math.min(1, dt * (diving ? 3 : 1.2));
+
+    const beatsPerSecond = fl.beatRate * clamp(380 / sh.length, 0.7, 1.5);
+    const step = dt * TAU * beatsPerSecond;
+    if (flapping) {
+      // A beat ends each time the wings reach the top.
+      const before = Math.floor(sh.wingPhase / TAU);
+      sh.wingPhase += step;
+      if (Math.floor(sh.wingPhase / TAU) > before) sh.beatsLeft--;
+    } else {
+      // Settle into the glide: carry on to the middle of the next downstroke, wings level, and hold.
+      let pose = Math.floor(sh.wingPhase / TAU) * TAU + GLIDE_POSE;
+      if (pose < sh.wingPhase - 1e-6) pose += TAU;
+      sh.wingPhase = Math.min(pose, sh.wingPhase + step);
+    }
+
+    if (diving) {
+      sh.speed += (cruise * 1.8 - sh.speed) * Math.min(1, dt * 1.2);
+    } else {
+      if (flapping && inDownstroke(sh.wingPhase)) sh.speed += cruise * 1.1 * dt;
+      // Air drag: gliding slowly bleeds speed back toward a glide.
+      sh.speed += (cruise * 0.8 - sh.speed) * Math.min(1, dt * 0.25);
+    }
+    sh.speed = clamp(sh.speed, cruise * 0.6, cruise * 2);
+    // The tail's slow S, unhurried whatever the airspeed.
+    sh.phase += dt * 0.9;
   }
 
   /**
