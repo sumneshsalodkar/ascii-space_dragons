@@ -559,6 +559,20 @@ export class BodyLayer {
           if (!this.sample(b, (px / len) * rim, (py / len) * rim).sphere) continue;
         }
         const [cr, cg, cb] = this.shade(b, undefined);
+        const len = Math.hypot(px, py) || 1;
+        const facing = (px / len) * (lx / ll) - (py / len) * (ly / ll);
+        const k = (0.85 + 0.45 * Math.max(0, facing) - 0.25 * Math.max(0, -facing)) * (0.75 + 0.25 * (hits / 6));
+        if (POTATO[b.name]) {
+          // Potatoes take the planets' soft rim, brighter on the lit side: at a few rows across,
+          // a drawn line outline framed them like a box rather than an uneven rock.
+          if (hits < 2) continue;
+          const set = hits >= 3 ? EDGE_HEAVY : EDGE_LIGHT;
+          const bin = Math.round(Math.atan2(py, px) / (Math.PI / 12));
+          this.flag[i] = FLAG_GLYPH;
+          this.glyph[i] = set.charCodeAt(Math.floor(hash3(bin, b.name.length, 3) * set.length));
+          this.ink[i] = pack(Math.max(cr * k * 1.1, 40), Math.max(cg * k * 1.1, 40), Math.max(cb * k * 1.1, 44));
+          continue;
+        }
         let best = 0;
         let bestD = Infinity;
         for (let g = 0; g < OUTLINE.length; g++) {
@@ -570,9 +584,6 @@ export class BodyLayer {
             best = g;
           }
         }
-        const len = Math.hypot(px, py) || 1;
-        const facing = (px / len) * (lx / ll) - (py / len) * (ly / ll);
-        const k = (0.85 + 0.45 * Math.max(0, facing) - 0.25 * Math.max(0, -facing)) * (0.75 + 0.25 * (hits / 6));
         this.flag[i] = FLAG_GLYPH;
         this.glyph[i] = OUTLINE[best][0].charCodeAt(0);
         this.ink[i] = pack(Math.max(cr * k, 40), Math.max(cg * k, 40), Math.max(cb * k, 44));
@@ -641,7 +652,9 @@ export class BodyLayer {
     const lum = Math.max(0, dot(n, b.light));
     const facing = Math.max(0, dot(n, TO_VIEWER));
     // Softened Lambert keeps mid-tones for the ramp to spend its steps on; limb darkening rounds the disc.
-    let light = AMBIENT + (1 - AMBIENT) * lum * (0.45 + 0.55 * lum);
+    // Potatoes get a deeper shadow side, so a small rock still reads as a lit 3D lump.
+    const ambient = POTATO[b.name] ? 0.14 : AMBIENT;
+    let light = ambient + (1 - ambient) * lum * (0.45 + 0.55 * lum);
     light *= 0.58 + 0.42 * facing;
 
     let s;
