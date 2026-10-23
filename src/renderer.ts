@@ -1017,8 +1017,8 @@ export class AsciiRenderer {
     const { ctx } = this;
     for (const e of this.eyes) {
       const g = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, e.r);
-      g.addColorStop(0, "rgba(200,225,255,0.2)");
-      g.addColorStop(1, "rgba(180,210,255,0)");
+      g.addColorStop(0, "rgba(244,241,232,0.18)");
+      g.addColorStop(1, "rgba(244,241,232,0)");
       ctx.fillStyle = g;
       ctx.fillRect(e.x - e.r, e.y - e.r, e.r * 2, e.r * 2);
     }
@@ -1147,7 +1147,7 @@ export class AsciiRenderer {
    * cells glinting pale starlight at any moment, re-rolled on a body-anchored key so the
    * glints ride with the skin and the glyph shapes never flip. Horns, spikes and
    * claws are a lighter shade of the hide; the wing membrane a darker one, with
-   * pale hatching; the ice-blue eyes stay the one coloured cell.
+   * pale hatching; the white eyes stay the brightest cell.
    */
   private drawDragonCell(
     ctx: CanvasRenderingContext2D,
@@ -1167,10 +1167,10 @@ export class AsciiRenderer {
     const cx = x + cw / 2;
     const cy = y + ch / 2 + 1;
     if (flag === FLAG_EYE) {
-      // Pale ice blue: the one coloured cell on a monochrome dragon, cool like the starlight.
-      ctx.fillStyle = `rgb(${Math.round(214 * dim)},${Math.round(232 * dim)},${Math.round(255 * dim)})`;
+      // Moonlight white: the brightest cell on the dragon, a focal point by brightness alone.
+      ctx.fillStyle = `rgb(${Math.round(244 * dim)},${Math.round(241 * dim)},${Math.round(232 * dim)})`;
       ctx.fillRect(x + 1, y + 1, cw - 1, ch - 1);
-      ctx.fillStyle = "#0d1626";
+      ctx.fillStyle = "#14130f";
       ctx.fillText("|", cx, cy);
       return;
     }
