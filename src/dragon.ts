@@ -66,19 +66,21 @@ export function dragonSway(s: number) {
 /**
  * Wing outline at full reach in the shoulder frame: back = distance behind the
  * shoulder, out = distance from the body's centre line. out is scaled by reach.
- * Three fingers rather than four: at 40-odd cells of span, a fourth finger and
- * its scallop quantise into ragged steps instead of reading as a notch.
+ * Seen from above, a dragon is mostly its wings, so their outline carries its
+ * identity: three long, well separated finger spikes with deep scallops between,
+ * the classic bat-wing read. A fourth finger quantised into ragged steps.
  */
 const WING: [number, number][] = [
   [-0.03, 0.045], // root, leading edge
   [0.0, 0.17], // elbow
-  [0.02, 0.21], // wrist
-  [0.09, 0.4], // first finger tip (wing tip), swept back
-  [0.17, 0.24], // scallop, cut deep
-  [0.22, 0.3], // second finger tip
-  [0.25, 0.14], // scallop, cut deep
-  [0.29, 0.15], // third finger tip
-  [0.2, 0.05], // root, trailing edge
+  [0.02, 0.23], // wrist
+  [0.07, 0.47], // first finger tip: the wingtip, far out
+  [0.11, 0.27], // scallop, cut deep toward the wrist
+  [0.21, 0.42], // second finger tip
+  [0.18, 0.2], // scallop
+  [0.32, 0.31], // third finger tip
+  [0.24, 0.12], // scallop
+  [0.22, 0.055], // root, trailing edge
 ];
 /** Arm (root → elbow → wrist) and finger bones (wrist → each finger tip). */
 const ARM: [number, number][] = [
@@ -92,6 +94,12 @@ const FINGERS: [number, number][] = [
 ];
 /** The wingtip, for trails. */
 export const WING_TIP = WING[3];
+/**
+ * Span multiplier on the outline's outward coordinates. A dragon seen from below
+ * reads by its wings being far wider than its body is long (about 1.5×), as in
+ * every flying-dragon silhouette; at 1× it read as a cross or a mitten.
+ */
+export const WING_SPAN = 1.5;
 /** First outline point past the wrist: the fingers and scallops, which fan open on a downstroke. */
 const FAN_FROM = 3;
 
@@ -243,7 +251,7 @@ export function sampleWing(
   spread: number,
   out: DragonHit,
 ): boolean {
-  const sy = L * reach;
+  const sy = L * reach * WING_SPAN;
   // On a downstroke the fingers fan apart: each later finger and scallop swings further back.
   const wing = spread > 0 ? fanned(spread) : WING;
   // Sweep moves the outer wing back, more toward the tip.
@@ -319,8 +327,9 @@ export function sampleWing(
 
 /** The wing outline with its fingers fanned open by spread (0..1). */
 function fanned(spread: number): [number, number][] {
-  return WING.map(([b, o], i) => (i >= FAN_FROM && i < WING.length - 1 ? [b + spread * 0.022 * (i - FAN_FROM + 1), o] : [b, o]));
+  // Only the finger tips move; shifting the scallops too let the outline cross itself and hole the wing.
+  return WING.map(([b, o], i) => (i >= FAN_FROM && i < WING.length - 1 && (i - FAN_FROM) % 2 === 0 ? [b + spread * 0.014 * (i - FAN_FROM + 2), o] : [b, o]));
 }
 
 /** How far any part of the dragon reaches from its spine, as a fraction of L. */
-export const DRAGON_REACH = 0.58;
+export const DRAGON_REACH = 0.76;

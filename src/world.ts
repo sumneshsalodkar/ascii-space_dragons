@@ -29,8 +29,8 @@ export type SharkSpec = { kind: SharkKind; size: number };
 // and the hero large enough (30-odd cells of wingspan) for its fingers to read.
 const DEFAULT_SHARKS: SharkSpec[] = [
   { kind: "crimson", size: 1 },
-  { kind: "emerald", size: 0.6 },
-  { kind: "violet", size: 0.48 },
+  { kind: "emerald", size: 0.72 },
+  { kind: "violet", size: 0.62 },
 ];
 
 export interface Fish {

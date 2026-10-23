@@ -9,7 +9,7 @@
  *      shaded by the light, dense glyphs, and shimmering accent colours
  */
 import { BodyLayer } from "./bodies";
-import { DRAGON_REACH, EYE_S, Part, SHOULDER, WING_TIP, bodyHalfWidth, dragonHalfWidth, dragonSway, sampleDragonBody, sampleWing, type DragonHit } from "./dragon";
+import { DRAGON_REACH, EYE_S, Part, SHOULDER, WING_SPAN, WING_TIP, bodyHalfWidth, dragonHalfWidth, dragonSway, sampleDragonBody, sampleWing, type DragonHit } from "./dragon";
 import { clamp, hash3, smoothstep } from "./math";
 import { SolarSystem, type SolarOptions } from "./solar";
 import { DUST_RGB, STAR_RGB, Space } from "./space";
@@ -78,7 +78,7 @@ const DRAGON_SPARKLE = 0.015;
 /** Glints on the hide are pale starlight, so they read like the stars around the dragon, not sparks. */
 const STARLIGHT = ["#f4f1e8", "#e8eef8", "#fbfaf5"];
 /** The dragons' hide tint: warm ivory in the light, falling to charcoal in shadow. */
-const IVORY: [number, number, number] = [1.1, 1.02, 0.88];
+const IVORY: [number, number, number] = [1.0, 0.96, 0.86];
 /** Dragons farther than this (depth) are drawn as simplified silhouettes: no hide texture or glints. */
 const DISTANT = 0.75;
 
@@ -622,7 +622,7 @@ export class AsciiRenderer {
       const f = shoulderFrame(sh);
       const reach = wingReach(sh);
       const back = WING_TIP[0] * sh.length;
-      const out = WING_TIP[1] * sh.length * reach;
+      const out = WING_TIP[1] * sh.length * reach * WING_SPAN;
       const amount = 0.07 + sh.speed * 0.0012 + sh.flap * 0.05;
       for (const side of [-1, 1]) {
         const i = this.cellIndex(f.x - f.hx * back - f.hy * out * side, f.y - f.hy * back + f.hx * out * side);
@@ -889,7 +889,8 @@ export class AsciiRenderer {
         this.hy = f.hy;
         // Bank into turns: the inside wing shortens and darkens (after ascii-birds and ascii-animation).
         const reach = wingReach(sh);
-        const bankW = clamp(sh.turn * 0.35, -0.3, 0.3);
+        // Banking shortens the inside wing a little; more distorted the outline past reading.
+        const bankW = clamp(sh.turn * 0.2, -0.15, 0.15);
         this.wingRight = reach * (1 - bankW);
         this.wingLeft = reach * (1 + bankW);
         // Each upstroke sweeps the hands back and lifts the wings out of the light.
@@ -1187,8 +1188,9 @@ export class AsciiRenderer {
       ctx.fillText("|", cx, cy);
       return;
     }
-    // Brightest at the head, fading toward the tail but never into mud.
-    const fade = dim * Math.max(0.8, 1.12 - 0.38 * clamp(this.sharkS[i], 0, 1));
+    // Brightest at the head, fading toward the tail but never into mud. Kept to the sharks'
+    // mid-grey: a bright hide made the same dense texture read as harsh noise.
+    const fade = dim * Math.max(0.72, 0.95 - 0.3 * clamp(this.sharkS[i], 0, 1));
     let level = (46 + shade * 160) * fade;
     // Bone parts lean pale, the membrane leans dark; both stay in the dragon's own hue.
     let pale = 0;
@@ -1215,23 +1217,22 @@ export class AsciiRenderer {
       ctx.fillText(glyph, cx, cy);
       return;
     }
-    if (flag === FLAG_RIDGE) {
-      // The spine ridge is the brightest stripe on the back.
-      level = (125 + shade * 105) * fade;
-      glyph = "^";
-    } else if (flag === FLAG_HORN) {
-      level = (140 + shade * 90) * fade;
-      pale = 0.45;
-      glyph = HORN_GLYPHS[(key >>> 8) % HORN_GLYPHS.length];
+    if (flag === FLAG_HORN) {
+      // Horns, spikes and the spade: a paler shade of the hide with a quiet glyph, so they
+      // shape the outline without scattering ticks along it.
+      level = (110 + shade * 80) * fade;
+      pale = 0.3;
+      glyph = ":";
       sparkles = false;
     } else if (flag === FLAG_WING) {
-      level = (34 + shade * 110) * fade * 0.85;
-      // A plain dotted membrane: the bones carry the wing's structure.
-      glyph = ".";
+      // The membrane is shaded from its lit leading edge back to a dusky trailing edge, with
+      // the fingers as lighter lines through it; a sparse ramp keeps it lighter than the hide.
+      level = (34 + shade * 120) * fade * 0.85;
+      glyph = shade < 0.38 ? "." : shade < 0.55 ? ":" : ";";
       sparkles = false;
     } else if (flag === FLAG_BONE) {
-      level = (85 + shade * 115) * fade;
-      pale = 0.3;
+      level = (70 + shade * 100) * fade;
+      pale = 0.2;
       const stroke = this.sharkStroke[i];
       glyph = stroke === NO_STROKE ? "=" : STROKE_GLYPHS[stroke];
       sparkles = false;
@@ -1244,7 +1245,9 @@ export class AsciiRenderer {
       glyph = ".";
       sparkles = false;
     } else {
-      // The sharks' skin ramp, dense in shadow, with a little body-anchored jitter.
+      // The sharks' skin ramp, dense in shadow, with a little body-anchored jitter. The spine
+      // ridge is just a touch lighter: a glyph of its own read as a seam down the back.
+      if (flag === FLAG_RIDGE) level *= 1.08;
       const jitter = ((key >>> 4) % 3) - 1;
       glyph = SKIN_RAMP[clamp(Math.floor((1 - shade) * (SKIN_RAMP.length - 0.01)) + jitter, 0, SKIN_RAMP.length - 1)];
     }
