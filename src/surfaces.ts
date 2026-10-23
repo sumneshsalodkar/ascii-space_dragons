@@ -16,9 +16,9 @@ const out: Surface = { rgb: [0, 0, 0] };
 
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
-const OCEAN: RGB = [28, 62, 128];
-const SHALLOW: RGB = [40, 92, 150];
-const FOREST: RGB = [60, 96, 52];
+const OCEAN: RGB = [22, 52, 120];
+const SHALLOW: RGB = [36, 86, 146];
+const FOREST: RGB = [74, 118, 60];
 const DESERT: RGB = [168, 142, 98];
 const ICE: RGB = [226, 232, 240];
 const CLOUD: RGB = [236, 238, 244];
@@ -112,7 +112,8 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
       if (absLat > 1.22 || (land && absLat > 1.05)) rgb = ICE;
       // Clouds drift a little faster than the ground turns.
       const c = fbm3(x * 3 + t * 0.012, y * 3, z * 3.4 + t * 0.004, 3);
-      out.rgb = mix(rgb, CLOUD, smoothstep(0.55, 0.72, c) * 0.9);
+      // Thinner clouds than before, so the continents still read through them.
+      out.rgb = mix(rgb, CLOUD, smoothstep(0.58, 0.74, c) * 0.75);
       return out;
     }
     case "mars": {
@@ -147,8 +148,11 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
       return out;
     }
     case "venus": {
+      // Featureless in visible light, but its cloud tops carry faint sideways chevrons (as in UV).
       const n = fbm3(x * 2, y * 2, z * 5, 7);
-      out.rgb = mix([226, 208, 164], [204, 178, 132], n);
+      const lon = Math.atan2(y, x);
+      const chevron = Math.sin(lat * 6 - Math.abs(Math.sin(lon)) * 1.6 + n * 2);
+      out.rgb = mix([228, 210, 166], [190, 164, 120], 0.35 + 0.3 * n + 0.18 * chevron);
       return out;
     }
     case "mercury": {
@@ -159,7 +163,7 @@ export function surface(name: BodyName, x: number, y: number, z: number, t: numb
     case "moon": {
       // Dark maria as broad soft patches with ragged edges, then craters on top.
       const maria = patches(MOON_MARIA, x, y, z) * (0.7 + 0.3 * fbm3(x * 4, y * 4, z * 4, 9));
-      const base = mix([182, 182, 186], [98, 98, 106], smoothstep(0.3, 0.6, maria));
+      const base = mix([192, 192, 196], [80, 80, 90], smoothstep(0.22, 0.52, maria));
       out.rgb = scale(base, craters(CRATERS.moon, x, y, z, 1));
       return out;
     }

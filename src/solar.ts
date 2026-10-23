@@ -75,8 +75,8 @@ const SATELLITES: Record<SatelliteName, { parent: PlanetName; distance: number; 
   callisto: { parent: "jupiter", distance: 3.3, lumpy: false },
   titan: { parent: "saturn", distance: 3.0, lumpy: false },
   // Mars's captured rocks are drawn big enough for their shapes and craters to read.
-  phobos: { parent: "mars", distance: 2.0, lumpy: true, minRows: 3.1 },
-  deimos: { parent: "mars", distance: 3.1, lumpy: true, minRows: 2.6 },
+  phobos: { parent: "mars", distance: 2.4, lumpy: true, minRows: 2.35 },
+  deimos: { parent: "mars", distance: 3.4, lumpy: true, minRows: 2.0 },
 };
 const MOON_SLOWDOWN = 20;
 /**

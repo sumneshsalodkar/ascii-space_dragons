@@ -43,6 +43,9 @@ const SHAPE_SAMPLES = [0.25, 0.17, 0.75, 0.17, 0.25, 0.5, 0.75, 0.5, 0.25, 0.83,
 const OUTLINE: [string, number[]][] = [
   ["(", [0.3, 1, 0, 1, 0.3, 1]],
   [")", [1, 0.3, 1, 0, 1, 0.3]],
+  // A straight side takes a bar, so a tall edge doesn't stack into a bracket column.
+  ["|", [0, 1, 0, 1, 0, 1]],
+  ["|", [1, 0, 1, 0, 1, 0]],
   ["_", [0, 0, 0, 0, 1, 1]],
   ["-", [0, 0, 1, 1, 1, 1]],
   ["-", [1, 1, 1, 1, 0, 0]],
@@ -63,11 +66,15 @@ const OUTLINE: [string, number[]][] = [
  */
 const STAMPS: Partial<Record<BodyName, [number, number, number, number][]>> = {
   // Tycho, Copernicus, Plato and one on the far side.
+  // Spread round the globe so whichever side faces the viewer shows one or two.
   moon: [
     [0.716, -0.139, -0.682, 0.2],
     [0.925, -0.337, 0.174, 0.17],
     [0.622, -0.098, 0.777, 0.15],
     [-0.6, 0.6, 0.5, 0.22],
+    [0, -0.92, -0.38, 0.2],
+    [-0.2, 0.96, -0.2, 0.18],
+    [-0.85, -0.3, -0.45, 0.2],
   ],
   // Stickney, a third of Phobos across.
   phobos: [[0.8, 0.6, 0, 0.45]],
@@ -89,8 +96,9 @@ const AMBIENT = 0.3;
  * it turns, and the light falls across the real shape.
  */
 const POTATO: Partial<Record<BodyName, { axes: [number, number, number]; lumps: number; seed: number }>> = {
-  phobos: { axes: [1, 0.81, 0.67], lumps: 0.09, seed: 3 },
-  deimos: { axes: [1, 0.8, 0.73], lumps: 0.05, seed: 4 },
+  // Lumps kept small: larger ones left gaps inside the outline, so the rock read as two pieces.
+  phobos: { axes: [1, 0.81, 0.67], lumps: 0.05, seed: 3 },
+  deimos: { axes: [1, 0.8, 0.73], lumps: 0.04, seed: 4 },
 };
 
 /** Atmosphere tint for the rim of bodies that have air. */
@@ -419,29 +427,35 @@ export class BodyLayer {
         let cg = 0;
         let cb = 0;
         if (sphere) [cr, cg, cb] = this.shade(b, air);
+        // Where the ring crosses in front of the planet it is drawn near-opaque and a little
+        // brighter, so the front arc separates from the globe behind it.
+        const front = sphere && ring > 0.03;
         if (ring > 0) {
           // Translucent: the ring tints whatever is behind it in proportion to its density.
-          const v = ringLight * GAIN;
-          cr = RING_RGB[0] * v * ring + cr * (1 - ring);
-          cg = RING_RGB[1] * v * ring + cg * (1 - ring);
-          cb = RING_RGB[2] * v * ring + cb * (1 - ring);
+          const a = front ? Math.max(ring, 0.72) : ring;
+          const v = ringLight * GAIN * (front ? 1.12 : 1);
+          cr = RING_RGB[0] * v * a + cr * (1 - a);
+          cg = RING_RGB[1] * v * a + cg * (1 - a);
+          cb = RING_RGB[2] * v * a + cb * (1 - a);
         }
         const lum = (0.3 * cr + 0.59 * cg + 0.11 * cb) / 255;
 
         if (!sphere && ring > 0) {
           // Ring over empty space is translucent: sparse dust where thin, solid only where dense.
           const v = ring * ringLight;
-          if (v < 0.05) continue;
-          // Three levels, like the dragons' edges: solid block where dense and fully covered,
-          // a bright glyph alone at middling density, dim dust where thin.
-          if (coverage >= 0.8 && ring >= 0.5) {
+          if (v < 0.1) continue;
+          // Three levels, like the dragons' edges: solid block where dense and covered,
+          // a bright glyph alone at middling density, sparse dust where thin.
+          if (coverage >= 0.6 && ring >= 0.4) {
             this.flag[i] = FLAG_BLOCK;
             this.fill[i] = pack(cr, cg, cb);
-            this.glyph[i] = this.ramp.charCodeAt(clamp(Math.round((lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1));
+            this.glyph[i] = this.litGlyph(lum);
             this.ink[i] = pack(cr * 0.55, cg * 0.55, cb * 0.55);
           } else {
+            // Thin ring: only every other cell carries dust, so it reads as a haze, not scan lines.
+            if (ring < 0.28 && hash3(c, r, 5) < 0.5) continue;
             this.flag[i] = FLAG_GLYPH;
-            this.glyph[i] = (ring < 0.15 ? "." : ring < 0.28 ? ":" : ring < 0.42 ? "-" : "=").charCodeAt(0);
+            this.glyph[i] = (ring < 0.15 ? "." : ring < 0.28 ? ":" : ring < 0.4 ? "-" : "=").charCodeAt(0);
             const k = (0.55 + ring) * ringLight * GAIN;
             this.ink[i] = pack(RING_RGB[0] * k, RING_RGB[1] * k, RING_RGB[2] * k);
           }
@@ -451,19 +465,12 @@ export class BodyLayer {
         if (centreHit && coverage >= 0.6 && lum > 0.035) {
           this.flag[i] = FLAG_BLOCK;
           this.fill[i] = pack(cr, cg, cb);
-          // Dark glyphs on the block: little ink where it is bright, dense ink in shadow.
-          // Dense glyphs on the lit side, sparse in shadow, so the shadow stays quiet (as Stark's planets).
-          const idx = clamp(Math.round((lum / 0.8) * (this.ramp.length - 1)), 0, this.ramp.length - 1);
-          // A rare glint on bright skin, as the sharks shimmer.
-          const tick = Math.floor(this.time * 1.2 + hash3(c, r, 11) * 7);
-          if (lum > 0.45 && hash3(c, r, tick) < 0.012) {
-            this.glyph[i] = 42; // "*"
-            this.ink[i] = pack(250, 248, 240);
-          } else {
-            this.glyph[i] = this.ramp.charCodeAt(idx);
-            this.ink[i] = pack(cr * 0.55, cg * 0.55, cb * 0.55);
-          }
-        } else if (lum > 0.02 && sphere) {
+          // Dense glyphs on the lit side, sparse in shadow, so the shadow stays quiet (as Stark's
+          // planets); the front of Saturn's ring carries its own banded glyph.
+          this.glyph[i] = front ? 61 /* "=" */ : this.litGlyph(lum);
+          this.ink[i] = pack(cr * 0.55, cg * 0.55, cb * 0.55);
+        } else if (lum > 0.02 && sphere && coverage > 0.2) {
+          // (A rim cell the disc barely touches is left empty: those read as stray ticks.)
           this.flag[i] = FLAG_GLYPH;
           // Rim: a soft glyph, heavier the more of the cell the disc covers, warm where it faces
           // the light and cool where it turns away.
@@ -497,6 +504,16 @@ export class BodyLayer {
     const lx = dot(b.light, RIGHT);
     const ly = dot(b.light, UP);
     const ll = Math.hypot(lx, ly) || 1;
+    // First pass: which cell centres the body covers, so a cell with a stray miss
+    // but covered neighbours all round counts as inside rather than as rim.
+    const w = c1 - c0 + 1;
+    const inside = new Uint8Array(w * (r1 - r0 + 1));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        inside[(r - r0) * w + (c - c0)] = this.sample(b, c * cw - b.x + cw / 2, r * ch - b.y + ch / 2).sphere ? 1 : 0;
+      }
+    }
+    const isIn = (c: number, r: number) => c >= c0 && c <= c1 && r >= r0 && r <= r1 && inside[(r - r0) * w + (c - c0)] === 1;
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
         const x = c * cw - b.x;
@@ -511,8 +528,9 @@ export class BodyLayer {
         const px = x + cw / 2;
         const py = y + ch / 2;
         const centre = this.sample(b, px, py).sphere;
+        const enclosed = centre && hits >= 3 && isIn(c - 1, r) && isIn(c + 1, r) && isIn(c, r - 1) && isIn(c, r + 1);
 
-        if (hits === 6 && centre) {
+        if ((hits === 6 && centre) || enclosed) {
           let [cr, cg, cb] = this.shade(b, ATMOSPHERE[b.name]);
           const crater = this.crater(b);
           if (crater.part === 2) [cr, cg, cb] = [cr * 1.2, cg * 1.2, cb * 1.2];
@@ -528,8 +546,7 @@ export class BodyLayer {
             this.glyph[i] = (facing < 0.35 ? "-" : crater.big ? "O" : "o").charCodeAt(0);
             this.ink[i] = pack(cr * 0.35, cg * 0.35, cb * 0.35);
           } else {
-            const idx = clamp(Math.round((lum / 0.75) * (this.ramp.length - 1)), 1, this.ramp.length - 1);
-            this.glyph[i] = this.ramp.charCodeAt(idx);
+            this.glyph[i] = this.litGlyph(lum);
             this.ink[i] = pack(cr * 0.55, cg * 0.55, cb * 0.55);
           }
           continue;
@@ -589,6 +606,15 @@ export class BodyLayer {
       }
     }
     return out;
+  }
+
+  /**
+   * Ramp glyph for a lit block, dense where bright, but stopping short of the two
+   * heaviest glyphs: those piled up on bright clouds and caps and read as smudges.
+   */
+  private litGlyph(lum: number) {
+    const top = this.ramp.length - 3;
+    return this.ramp.charCodeAt(clamp(Math.round((lum / 0.8) * top), 1, top));
   }
 
   /** The body's surface frame: z on the spin axis, x anchored to the equinox. Also the ring plane's axes. */
