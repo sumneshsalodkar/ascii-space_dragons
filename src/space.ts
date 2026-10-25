@@ -5,11 +5,14 @@
  */
 import { clamp } from "./math";
 
-/** Far → near. Density is stars per cell; speed is px/s of leftward drift. */
+/**
+ * Far → near. Density is stars per cell; speed is px/s of leftward drift; parallax is the share of
+ * the planets' slide a layer moves when the camera travels, so far stars creep and near ones pass.
+ */
 const LAYERS = [
-  { density: 1 / 34, speed: 0.9, bright: 0.55 },
-  { density: 1 / 110, speed: 2.2, bright: 0.8 },
-  { density: 1 / 420, speed: 4.5, bright: 1 },
+  { density: 1 / 34, speed: 0.9, bright: 0.55, parallax: 0.12 },
+  { density: 1 / 110, speed: 2.2, bright: 0.8, parallax: 0.25 },
+  { density: 1 / 420, speed: 4.5, bright: 1, parallax: 0.45 },
 ];
 
 // Rough share of naked-eye stars by colour: blue-white, white, yellow-white, orange, red.
@@ -28,6 +31,8 @@ const STAR_GLYPHS = ".·+*";
 export const DUST_RGB: [number, number, number] = [150, 165, 200];
 const DUST_DENSITY = 1 / 26;
 const DUST_SPEED = 7;
+/** Dust is nearest of all: it streams past on a trip. */
+const DUST_PARALLAX = 0.7;
 
 export interface Star {
   x: number;
@@ -87,18 +92,24 @@ export class Space {
     }
   }
 
-  step(dt: number) {
-    const { width: W } = this;
+  /** driftX/Y: how fast the planets slide across the screen as the camera moves (px/s). */
+  step(dt: number, driftX = 0, driftY = 0) {
+    const { width: W, height: H } = this;
     if (W === 0) return;
     for (const s of this.stars) {
-      s.x -= LAYERS[s.layer].speed * dt;
-      if (s.x < 0) s.x += W;
+      const layer = LAYERS[s.layer];
+      s.x += (driftX * layer.parallax - layer.speed) * dt;
+      s.y += driftY * layer.parallax * dt;
+      s.x = ((s.x % W) + W) % W;
+      s.y = ((s.y % H) + H) % H;
     }
     for (const m of this.dust) {
-      m.x -= DUST_SPEED * dt;
-      if (m.x < 0) {
-        m.x += W;
-        m.y = Math.random() * this.height;
+      m.x += (driftX * DUST_PARALLAX - DUST_SPEED) * dt;
+      m.y += driftY * DUST_PARALLAX * dt;
+      if (m.x < 0 || m.x >= W || m.y < 0 || m.y >= H) {
+        // Re-enter on the side the view is moving toward.
+        m.x = ((m.x % W) + W) % W;
+        m.y = ((m.y % H) + H) % H;
       }
     }
   }

@@ -219,7 +219,63 @@ export class BodyLayer {
     for (const b of order) this.rasterizeBody(b);
   }
 
-  /** The silhouette radius in body radii toward a screen direction, for rim lookups: 1, or a little in for potatoes. */
+  /**
+   * The fine grid (the dragons' grid): one ray through each cell's centre, and the colour of
+   * whatever it meets there (surface, crater, air at the limb, ring in front or alone), handed
+   * to plot(col, row, r, g, b). Same shading as rasterize(), just sampled per small cell.
+   */
+  paintFine(solar: SolarSystem, t: number, cols: number, rows: number, cw: number, ch: number, plot: (c: number, r: number, cr: number, cg: number, cb: number) => void) {
+    this.time = t;
+    const order = solar.bodies.filter((b) => b.visible).sort((a, b) => b.depth - a.depth);
+    for (const b of order) {
+      const reach = b.r * (b.name === "saturn" ? 2.3 : POTATO[b.name] ? 1.15 : 1.02);
+      const c0 = Math.max(0, Math.floor((b.x - reach) / cw));
+      const c1 = Math.min(cols - 1, Math.floor((b.x + reach) / cw));
+      const r0 = Math.max(0, Math.floor((b.y - reach) / ch));
+      const r1 = Math.min(rows - 1, Math.floor((b.y + reach) / ch));
+      this.frame(b);
+      this.toBody(b, b.light[0], b.light[1], b.light[2], this.lightBody);
+      const air = ATMOSPHERE[b.name];
+      const stamps = !!STAMPS[b.name];
+      // Shading is the costly part, so colour is worked out once per 2×2 block of cells
+      // (still finer than the eye separates at this size); every cell keeps its own character.
+      for (let r = r0 - (r0 & 1); r <= r1; r += 2) {
+        for (let c = c0 - (c0 & 1); c <= c1; c += 2) {
+          const s = this.sample(b, (c + 1) * cw - b.x, (r + 1) * ch - b.y);
+          if (!s.sphere && s.ring <= 0.03) continue;
+          const ring = s.ring;
+          const ringLight = s.ringLight;
+          let cr = 0;
+          let cg = 0;
+          let cb = 0;
+          if (s.sphere) {
+            [cr, cg, cb] = this.shade(b, air);
+            if (stamps) {
+              const crater = this.crater(b);
+              const k = crater.part === 2 ? 1.2 : crater.part === 3 ? 0.8 : crater.part === 1 ? 0.7 : 1;
+              cr *= k;
+              cg *= k;
+              cb *= k;
+            }
+          }
+          if (ring > 0.03) {
+            const front = s.sphere;
+            const a = front ? Math.max(ring, 0.72) : ring;
+            const v = ringLight * GAIN * (front ? 1.12 : 1);
+            cr = RING_RGB[0] * v * a + cr * (1 - a);
+            cg = RING_RGB[1] * v * a + cg * (1 - a);
+            cb = RING_RGB[2] * v * a + cb * (1 - a);
+          }
+          plot(c, r, cr, cg, cb);
+          plot(c + 1, r, cr, cg, cb);
+          plot(c, r + 1, cr, cg, cb);
+          plot(c + 1, r + 1, cr, cg, cb);
+        }
+      }
+    }
+  }
+
+  /** The silhouette radius in body radii toward a screen direction  /** The silhouette radius in body radii toward a screen direction, for rim lookups: 1, or a little in for potatoes. */
   private silhouette(b: Body, _px: number, _py: number) {
     return POTATO[b.name] ? 0.8 : 1;
   }

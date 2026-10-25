@@ -29,3 +29,10 @@ if (ff > 1) {
     clock.textContent = `${ff}× · ${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")} into the session`;
   }, 250);
 }
+
+// ?debug exposes the engine to the console, for stepping through and checking the scene.
+if (params.has("debug")) {
+  (window as unknown as { engine: typeof engine }).engine = engine;
+  // Flight measurements for checking changes: devsim.measure(600) in the console.
+  void import("./prototype/devsim").then((m) => m.installDevSim(engine));
+}

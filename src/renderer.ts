@@ -9,6 +9,7 @@
  *      shaded by the light, dense glyphs, and shimmering accent colours
  */
 import { BodyLayer } from "./bodies";
+import { FineSky } from "./finesky";
 import { DRAGON_REACH, EYE_S, Part, SHOULDER, WING_SPAN, WING_TIP, bodyHalfWidth, dragonHalfWidth, dragonSway, sampleDragonBody, sampleWing, type DragonHit } from "./dragon";
 import { clamp, hash3, smoothstep } from "./math";
 import { SolarSystem, type SolarOptions } from "./solar";
@@ -395,6 +396,17 @@ export class AsciiRenderer {
   private arc = new Float32Array(SHARK_NODES);
   private arcTotal = 1;
   private shape = SHAPES.classic;
+  /** When the dragons are drawn by DragonLayer (the photo puppet), skip drawing them here. */
+  pictureDragons = false;
+  /**
+   * The fine grid (the dragons' cell, CSS px): when set, the planets, moons, rings, stars, dust
+   * and belt are drawn on it with the dragons' characters, in their own colours, instead of on
+   * the coarse grid of tiles.
+   */
+  fineCell: { cw: number; ch: number } | null = null;
+  private sky = new FineSky();
+  private fineFrame = 0;
+  private bodiesRedraws = 0;
   private sharkId = 0;
   private finTipLeft = 0;
   private finTipRight = 0;
@@ -458,6 +470,23 @@ export class AsciiRenderer {
     }
   }
 
+  /** The celestial bodies on screen now, as discs (CSS px), for whatever must pass behind them. */
+  occluders() {
+    // Saturn reaches as far as its rings.
+    return this.solar.bodies.filter((b) => b.visible).map((b) => ({ x: b.x, y: b.y, r: b.r * (b.name === "saturn" ? 2.3 : 1) }));
+  }
+
+  /**
+   * Exactly what the bodies cover on the fine grid (planets, moons and rings, as drawn), for a
+   * dragon flying behind them to be hidden by: the cell layer (alpha 255 = empty), its grid, and
+   * a key that changes whenever it is redrawn. Null on the coarse grid.
+   */
+  bodyMask() {
+    if (!this.fineCell) return null;
+    const { sky } = this;
+    return { cells: sky.bodyCells, cols: sky.cols, rows: sky.rows, cw: sky.cw, ch: sky.ch, key: sky.bodiesKey + ":" + this.bodiesRedraws };
+  }
+
   get cellWidth() {
     return this.cw;
   }
@@ -468,6 +497,7 @@ export class AsciiRenderer {
 
   setFontFamily(family: string) {
     if (family) this.fontFamily = family;
+    this.sky.setFontFamily(this.fontFamily);
     this.bodies.measureRamp(this.fontFamily);
   }
 
@@ -529,6 +559,28 @@ export class AsciiRenderer {
     paintGrid(g, W, H, cw, ch, dpr);
   }
 
+  /** Set when the engine moves the camera in its own fixed steps, before each world step. */
+  cameraStepped = false;
+
+  /**
+   * Move the camera, the starfield and the planets on by dt, and tell the world what the dragons
+   * need of it (how the scenery slides, the trip and the way it heads, the planets in view). Run
+   * before each world step, so the dragons always steer by this moment's view, not the last one.
+   */
+  stepCamera(world: World, dt: number) {
+    this.space.step(dt, this.solar.driftX, this.solar.driftY);
+    this.solar.step(dt);
+    world.drift.x = this.solar.driftX;
+    world.drift.y = this.solar.driftY;
+    world.travelling = this.solar.travelling;
+    world.departIn = this.solar.departIn;
+    // Refreshed all through the stop, so the dragons never line up for an out-of-date direction.
+    if (!world.travelling) world.nextDir = this.solar.nextDirection();
+    world.obstacles = this.solar.bodies
+      .filter((b) => b.visible && b.r > this.ch * 2.5)
+      .map((b) => ({ x: b.x, y: b.y, r: b.r * (b.name === "saturn" ? 2.1 : 1) }));
+  }
+
   render(world: World, dt: number) {
     const { ctx, dpr, cols, ch } = this;
     if (cols === 0) return;
@@ -538,11 +590,11 @@ export class AsciiRenderer {
     this.rasterizeSharks(world.sharks, t);
     this.depositWake(world);
     this.diffuse(dt);
-    this.space.step(dt);
-    this.solar.step(dt);
-    world.obstacles = this.solar.bodies
-      .filter((b) => b.visible && b.r > this.ch * 2.5)
-      .map((b) => ({ x: b.x, y: b.y, r: b.r * (b.name === "saturn" ? 2.1 : 1) }));
+    if (!this.cameraStepped) this.stepCamera(world, dt);
+    if (this.fineCell) {
+      this.renderFine(t);
+      return;
+    }
     this.bodies.rasterize(this.solar, t);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -569,6 +621,78 @@ export class AsciiRenderer {
     this.drawEyeGlow();
   }
 
+  /**
+   * The scene on the fine grid: the same sky, glows and bodies, sampled per small cell and
+   * drawn with the dragons' characters in their own colours. Black ground, no grid lines (at
+   * this cell size a drawn grid would be a grey haze).
+   */
+  private renderFine(t: number) {
+    const { ctx, dpr, width: W, height: H, sky } = this;
+    const { cw, ch } = this.fineCell!;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.drawSunGlow();
+    this.bodies.drawHalos(ctx, this.solar);
+
+    sky.resize(W, H, dpr, cw, ch);
+    // Planets, moons and rings: redrawn when any moves by a fraction of a cell, and otherwise
+    // every fourth frame (for their slow spin and the rings' drift).
+    this.fineFrame = (this.fineFrame + 1) % 4;
+    let key = `${cw.toFixed(3)}:${ch.toFixed(3)}`;
+    for (const b of this.solar.bodies) if (b.visible) key += `|${Math.round(b.x / (cw * 0.5))},${Math.round(b.y / (ch * 0.5))},${Math.round(b.r)}`;
+    if (key !== sky.bodiesKey || this.fineFrame === 0) {
+      sky.bodiesKey = key;
+      this.bodiesRedraws++;
+      sky.beginBodies();
+      this.bodies.paintFine(this.solar, t, sky.cols, sky.rows, cw, ch, (c, r, cr, cg, cb) => sky.plot(c, r, cr, cg, cb));
+      sky.endBodies();
+    }
+    // Dust: the faintest specks.
+    for (const m of this.space.dust) {
+      const y = m.y + Math.sin(t * 0.3 + m.phase) * 3;
+      const a = m.alpha * 2.2;
+      sky.plotGlyph(Math.floor(m.x / cw), Math.floor(y / ch), DUST_RGB[0] * a, DUST_RGB[1] * a, DUST_RGB[2] * a, 8);
+    }
+    // Stars: a small cross of characters, about the size the old star glyphs were, brighter
+    // ones larger, each in its own colour and shimmer. (Cells are about twice as tall as wide,
+    // so arms reach twice as many cells sideways.) Sized for a ~1 px cell: bigger cells get
+    // shorter arms, so a star stays about the same size on screen.
+    for (const st of this.space.stars) {
+      const c = Math.floor(st.x / cw);
+      const r = Math.floor(st.y / ch);
+      const a = st.mag * (0.88 + 0.12 * Math.sin(t * st.freq + st.phase));
+      const [sr, sg, sb] = STAR_RGB[st.color];
+      const k = 0.5 + 0.5 * a;
+      const arm = Math.round((a > 0.85 ? 3 : a > 0.55 ? 2 : 1) / Math.max(1, cw));
+      sky.plotGlyph(c, r, sr * k, sg * k, sb * k, a > 0.6 ? 0 : 2);
+      for (let d = 1; d <= arm; d++) {
+        const g = Math.min(8, 2 + 2 * d);
+        const kk = k * (1 - 0.2 * d);
+        for (const dc of [-2 * d, -2 * d + 1, 2 * d - 1, 2 * d]) sky.plotGlyph(c + dc, r, sr * kk, sg * kk, sb * kk, g);
+        sky.plotGlyph(c, r - d, sr * kk, sg * kk, sb * kk, g);
+        sky.plotGlyph(c, r + d, sr * kk, sg * kk, sb * kk, g);
+      }
+    }
+    // The asteroid belt: small warm-grey specks, bigger rocks a few cells across.
+    for (const a of this.solar.belt) {
+      const p = this.solar.asteroidScreen(a);
+      const v = 95 + a.size * 130;
+      const c = Math.floor(p.sx / cw);
+      const r = Math.floor(p.sy / ch);
+      const rad = Math.round((a.size > 0.9 ? 2 : a.size > 0.5 ? 1 : 0) / Math.max(1, cw));
+      for (let dr = -rad; dr <= rad; dr++)
+        for (let dc = -rad; dc <= rad; dc++)
+          if (dc * dc + dr * dr <= rad * rad + 0.5) sky.plotGlyph(c + dc, r + dr, v, v * 0.94, v * 0.86, dc === 0 && dr === 0 ? 3 : 5);
+    }
+    sky.paint();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(sky.canvas, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  // ── simulation → field ──────────────────────────────────────────────
   // ── simulation → field ──────────────────────────────────────────────
 
   private cellIndex(x: number, y: number) {
@@ -612,6 +736,8 @@ export class AsciiRenderer {
       if (i >= 0) energy[i] = Math.min(1.6, energy[i] + 0.012 + f.alarm * 0.03);
     }
     for (const sh of world.sharks) {
+      // Picture dragons leave no glittering wake.
+      if (this.pictureDragons && SHAPES[sh.kind].dragon) continue;
       // The tail sweeps the most water.
       for (let k = SHARK_NODES - 6; k < SHARK_NODES; k++) {
         const i = this.cellIndex(sh.nodes[k * 2], sh.nodes[k * 2 + 1]);
@@ -836,6 +962,7 @@ export class AsciiRenderer {
 
     for (let order = 0; order < sharks.length; order++) {
       const sh = sharks[order];
+      if (this.pictureDragons && SHAPES[sh.kind].dragon) continue;
       const owner = order + 1;
       // Seen from above, a dragon rising toward the viewer grows slightly. Each downstroke lifts
       // the body and each upstroke lets it sink (the eagle study's counter-motion), and while

@@ -19,11 +19,11 @@ To review a whole session quickly, `?ff=10` fast-forwards everything (dragons,
 camera tour, travel and orbits) 10×, with a clock showing time into the
 session: 15 minutes plays in 90 seconds.
 
-Debug URL parameters: `?focus=saturn` starts the camera at a stop (`earth`,
-`mars`, `jupiter`, `saturn`, `uranus`, `neptune`), `?speed=200` runs
+Debug URL parameters: `?focus=saturn` starts the camera at a stop (any
+planet, `mercury` to `neptune`; a session opens at `earth`), `?speed=200` runs
 the clock faster, `?hold` keeps the camera on that stop, `?dwell=10` moves on
 after 10 seconds instead of 5–10 minutes, `?look=mercury` holds the camera on
-any planet (including Mercury and Venus, which aren't stops), `?sharks=`
+any planet, `?debug` exposes the engine to the console, `?bigsky=5` draws the background (not the dragons) in characters 5 screen pixels wide, `?sharks=`
 hides the dragons, and `?silhouette` draws each dragon in one flat colour to
 check its outline reads.
 

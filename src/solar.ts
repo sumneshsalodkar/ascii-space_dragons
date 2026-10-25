@@ -153,9 +153,12 @@ const SIZE_EXPONENT = 0.4;
 /** The Moon's drawn distance, in Earth radii (the true figure is about 60). */
 const MOON_DISTANCE = 3.8;
 
-/** Itinerary, Sun outward; the camera walks it there and back. */
-/** The belt isn't a stop: the camera crosses it between Mars and Jupiter. */
-const STOPS: Stop[] = ["earth", "mars", "jupiter", "saturn", "uranus", "neptune"];
+/**
+ * Itinerary, Sun outward; the camera walks it there and back. Every planet is a stop, Mercury
+ * and Venus included; a session still opens at Earth. The belt isn't a stop: the camera
+ * crosses it between Mars and Jupiter.
+ */
+const STOPS: Stop[] = ["mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"];
 const DWELL: [number, number] = [300, 600];
 /**
  * Travel between stops takes time in proportion to the distance flown (px of
@@ -239,6 +242,9 @@ export class SolarSystem {
   sunY = 0;
   /** Gap between neighbouring orbit rings in px, from the viewport. */
   scale = 1;
+  /** How fast the scenery slides across the screen as the camera moves (px/s). */
+  driftX = 0;
+  driftY = 0;
 
   private days: number;
   private speed: number;
@@ -325,8 +331,40 @@ export class SolarSystem {
     if (this.width === 0) return;
     this.days += dt * DAYS_PER_SECOND * this.speed;
     for (const a of this.belt) a.angle += a.rate * dt * DAYS_PER_SECOND * this.speed;
+    const r0 = this.camR;
+    const a0 = this.camAngle;
     this.moveCamera(dt);
+    // Where the point that was at screen centre has moved to.
+    if (dt > 0 && r0 > 0) {
+      const ang = a0 - this.camAngle;
+      this.driftX = (r0 * Math.cos(ang) - this.camR) / dt;
+      this.driftY = (-r0 * Math.sin(ang) * SIN_E) / dt;
+    }
     this.place();
+  }
+
+  /** Whether the camera is on a trip between stops. */
+  get travelling() {
+    return this.travel > 0;
+  }
+
+  /** Seconds until the camera leaves for the next stop (Infinity when it holds). */
+  get departIn() {
+    return this.travel > 0 || this.hold ? Infinity : this.dwellLeft;
+  }
+
+  /** The way the camera will head on screen when it leaves for the next stop (unit vector). */
+  nextDirection() {
+    const dir = this.stop + this.direction < 0 || this.stop + this.direction >= STOPS.length ? -this.direction : this.direction;
+    // The camera sets off along its path (radius and angle eased together), which curves round
+    // the Sun: its first motion, not the straight line to the planet, is the way the view heads.
+    const to = this.stopPose(this.stop + dir);
+    const dR = to.r - this.camR;
+    const dA = angleDiff(this.camAngle, to.angle);
+    const x = dR;
+    const y = -this.camR * dA * SIN_E;
+    const d = Math.hypot(x, y) || 1;
+    return { x: x / d, y: y / d };
   }
 
   private nextDwell() {
@@ -357,7 +395,7 @@ export class SolarSystem {
     if (this.hold) return;
     this.dwellLeft -= dt;
     if (this.dwellLeft > 0) return;
-    // Walk outward to Neptune, then back in to Earth, one stop at a time.
+    // Walk outward to Neptune, then back in to Mercury, one stop at a time.
     if (this.stop + this.direction < 0 || this.stop + this.direction >= STOPS.length) this.direction *= -1;
     this.fromR = this.camR;
     this.fromAngle = this.camAngle;
