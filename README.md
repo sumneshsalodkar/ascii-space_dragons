@@ -1,13 +1,19 @@
 # ascii-space_dragons
 
-Dragons flying across the solar system, drawn in ASCII on a canvas.
+An ASCII solar system with two dragons flying through it, drawn on a canvas.
 
-## Status
+## What it is
 
-This is the starting base: an unmodified copy of the
-[stackedlol/ascii-sharks](https://github.com/stackedlol/ascii-sharks) engine
-(commit `c521e24`). The ocean, sharks and fish will be replaced step by step
-with space, planets and dragons.
+- The planets, Moon, asteroid belt and stars are drawn as a grid of ASCII
+  characters, rendered with WebGL2 (`src/finesky.ts`) from a glyph atlas.
+- Two dragons fly over the scene. Each is the white dragon from a photo
+  (`src/assets/dragon-cutout.png`), posed as a simple 3D puppet
+  (`src/puppet.ts`) with natural wingbeats, then converted to characters on a
+  finer grid of its own.
+- The camera tours the planets from Mercury to Neptune, starting at Earth. It
+  dwells at each stop for 5–10 minutes, then travels to the next one. On a
+  trip the dragons fly in formation with the view, and they arc around planets
+  rather than through them (`src/world.ts`, `src/solar.ts`).
 
 ## Run locally
 
@@ -15,17 +21,48 @@ with space, planets and dragons.
 npm install && npm run dev
 ```
 
+The dev server uses Vite's default port (5173); the repo sets no other.
+`npm run build` builds the app and `npm run typecheck` runs `tsc --noEmit`.
+
 To review a whole session quickly, `?ff=10` fast-forwards everything (dragons,
 camera tour, travel and orbits) 10×, with a clock showing time into the
 session: 15 minutes plays in 90 seconds.
 
-Debug URL parameters: `?focus=saturn` starts the camera at a stop (any
-planet, `mercury` to `neptune`; a session opens at `earth`), `?speed=200` runs
-the clock faster, `?hold` keeps the camera on that stop, `?dwell=10` moves on
-after 10 seconds instead of 5–10 minutes, `?look=mercury` holds the camera on
-any planet, `?debug` exposes the engine to the console, `?bigsky=5` draws the background (not the dragons) in characters 5 screen pixels wide, `?sharks=`
-hides the dragons, and `?silhouette` draws each dragon in one flat colour to
-check its outline reads.
+URL parameters:
+
+- `?focus=saturn` starts the camera at a stop (`mercury` to `neptune`; a
+  session opens at `earth`).
+- `?hold` keeps the camera on that stop.
+- `?dwell=10` moves on after 10 seconds instead of 5–10 minutes.
+- `?speed=200` runs the clock faster.
+- `?look=mercury` holds the camera on any planet, including ones that aren't
+  stops.
+- `?bigsky=5` draws the background (not the dragons) in characters 5 screen
+  pixels wide.
+- `?sharks=` hides the dragons. `?sharks=crimson,emerald` picks which dragons
+  fly (`crimson`, `emerald`, `violet`, `gold`); the first is the biggest.
+- `?silhouette` draws each dragon in one flat colour to check its outline
+  reads.
+- `?debug` exposes the engine as `engine` in the console and loads the flight
+  measurements. In the console, `await devsim.measure(600)` runs 600 seconds of
+  simulation fast and reports U-turns on trips, off-screen time, overlap and
+  turning smoothness.
+
+## Running in T3 Code
+
+The scene can also run behind the T3 Code (Nightly) chat window, dimmed so the
+text stays readable (`t3/inject.ts`).
+
+```sh
+npx vite build --config vite.t3.config.ts   # writes dist-t3/space-dragons.js
+node t3/launch.mjs                          # starts T3 Code with a debugging port and loads the scene
+```
+
+Quit T3 Code first: the debugging port (127.0.0.1:9333) only opens on a fresh
+start. If T3 Code is already running from `t3/launch.mjs`, use
+`node t3/launch.mjs --inject` to load the scene into it again. The scene also
+reloads whenever the T3 Code window reloads. Quitting and opening T3 Code
+normally goes back to the plain app.
 
 ## What's real and what's scaled
 
@@ -39,10 +76,9 @@ check its outline reads.
 - Scaled for the screen: orbits are spaced evenly by order from the Sun
   (Mercury, Venus, Earth, Mars, the belt, Jupiter and so on, each one ring
   further out, the giants a little further apart), so neighbours never crowd
-  even when they line up; sizes are
-  compressed, moons sit much closer to their planets than they really do,
-  spin is slowed 30× and other planets' moons orbit 20× slower, so nothing
-  flickers or races.
+  even when they line up; sizes are compressed, moons sit much closer to their
+  planets than they really do, spin is slowed 30× and other planets' moons
+  orbit 20× slower, so nothing flickers or races.
 
 ## Credits
 
