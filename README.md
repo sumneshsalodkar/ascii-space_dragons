@@ -54,15 +54,20 @@ The scene can also run behind the T3 Code (Nightly) chat window, dimmed so the
 text stays readable (`t3/inject.ts`).
 
 ```sh
-npx vite build --config vite.t3.config.ts   # writes dist-t3/space-dragons.js
-node t3/launch.mjs                          # starts T3 Code with a debugging port and loads the scene
+npm run t3
 ```
 
-Quit T3 Code first: the debugging port (127.0.0.1:9333) only opens on a fresh
-start. If T3 Code is already running from `t3/launch.mjs`, use
-`node t3/launch.mjs --inject` to load the scene into it again. The scene also
-reloads whenever the T3 Code window reloads. Quitting and opening T3 Code
-normally goes back to the plain app.
+This command builds the scene, starts T3 Code if needed, and loads the scene.
+No need to quit first: if T3 Code was opened normally, the command quits it
+gracefully and restarts it with the debugging port (127.0.0.1:9333). It waits
+up to 20 seconds for T3 Code to quit and never force-kills it. Run it again to
+load an updated scene into T3 Code; `node t3/launch.mjs --inject` still works
+as an alias.
+
+Keep the command running so the scene returns whenever the window reloads.
+Ctrl+C or quitting T3 Code stops the command. After Ctrl+C, the scene stays
+until the window reloads. Quitting and opening T3 Code normally goes back to
+the plain app.
 
 ## What's real and what's scaled
 
