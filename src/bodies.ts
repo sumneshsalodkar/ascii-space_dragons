@@ -96,9 +96,10 @@ const AMBIENT = 0.3;
  * it turns, and the light falls across the real shape.
  */
 const POTATO: Partial<Record<BodyName, { axes: [number, number, number]; lumps: number; seed: number }>> = {
+  // Proportions from the 2023 shape models (Phobos 12.95 × 11.30 × 9.16 km, Deimos 8.04 × 5.89 × 5.11 km).
   // Lumps kept small: larger ones left gaps inside the outline, so the rock read as two pieces.
-  phobos: { axes: [1, 0.81, 0.67], lumps: 0.05, seed: 3 },
-  deimos: { axes: [1, 0.8, 0.73], lumps: 0.04, seed: 4 },
+  phobos: { axes: [1, 0.873, 0.707], lumps: 0.05, seed: 3 },
+  deimos: { axes: [1, 0.733, 0.636], lumps: 0.04, seed: 4 },
 };
 
 /** Atmosphere tint for the rim of bodies that have air. */

@@ -547,6 +547,9 @@ export const WING = {
   spar: 0.55,
 };
 
+/** How much faster the wings are drawn beating than the flight's beat clock runs. */
+const DRAWN_BEAT = 0.62 / 0.52;
+
 /** Fold through a beat: 0 at mid-downstroke, 1 at mid-upstroke, smooth everywhere. */
 const foldCurve = (x: number) => ((1 - Math.sin(x)) / 2) ** 2;
 /** Smootherstep of x over [0, 1], clamped. */
@@ -684,7 +687,9 @@ function pose(sh: Shark, t: number, k0: number, kOut: number, zLift: number, dim
   // Effort (0 gliding → 1 full beat), faded out by a dive's tuck.
   const a = (sh.flap / 0.9) * (1 - sh.tuck);
   const D = sh.tuck;
-  const phi = sh.wingPhase;
+  // The drawn beat runs a little faster than the flight's own clock (0.62 rather than 0.52 beats
+  // a second for the hero): drawing only, so the flight itself is untouched.
+  const phi = sh.wingPhase * DRAWN_BEAT;
   // Gliding, the wings ride the air: a slow, slight rise and settle instead of holding rigid.
   const soar = (1 - sh.flap / 0.9) * (1 - D) * 0.025 * Math.sin(t * 0.9 + sh.id * 1.7);
   // Folding back for a dive, around the shoulder.
