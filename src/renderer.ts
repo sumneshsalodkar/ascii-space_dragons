@@ -9,10 +9,12 @@
  *      shaded by the light, dense glyphs, and shimmering accent colours
  */
 import { BodyLayer } from "./bodies";
+import { BeltField, FRONT_DEPTH, type NearRock } from "./beltfield";
+import { SkyEvents } from "./events";
 import { FineSky } from "./finesky";
 import { DRAGON_REACH, EYE_S, Part, SHOULDER, WING_SPAN, WING_TIP, bodyHalfWidth, dragonHalfWidth, dragonSway, sampleDragonBody, sampleWing, type DragonHit } from "./dragon";
 import { clamp, hash3, smoothstep } from "./math";
-import { SolarSystem, type SolarOptions } from "./solar";
+import { SolarSystem, type Asteroid, type SolarOptions } from "./solar";
 import { DUST_RGB, STAR_RGB, Space } from "./space";
 import { SHARK_NODES, wingLift, wingReach, type Shark, type SharkKind, type World } from "./world";
 
@@ -360,6 +362,16 @@ export function paintGrid(g: CanvasRenderingContext2D, W: number, H: number, cw:
   g.stroke();
 }
 
+/**
+ * Belt rock colours by spectral class: carbon-dark C (warm charcoal), stony S (pale tan, a
+ * little reddened), metallic M (cool grey). Brighter than true albedos, or C rock would vanish.
+ */
+const ROCK_RGB: [number, number, number][] = [
+  [150, 136, 120],
+  [205, 178, 142],
+  [190, 192, 198],
+];
+
 export class AsciiRenderer {
   private ctx: CanvasRenderingContext2D;
   private bg: HTMLCanvasElement;
@@ -405,6 +417,12 @@ export class AsciiRenderer {
    */
   fineCell: { cw: number; ch: number } | null = null;
   private sky = new FineSky();
+  /** Rare events: meteor showers. */
+  readonly events = new SkyEvents();
+  /** The rocks around the dragons in the asteroid belt, and the layer for those in front of them. */
+  private field = new BeltField();
+  private front = new FineSky();
+  private frontUsed = false;
   private fineFrame = 0;
   private bodiesRedraws = 0;
   private sharkId = 0;
@@ -576,6 +594,13 @@ export class AsciiRenderer {
     world.departIn = this.solar.departIn;
     // Refreshed all through the stop, so the dragons never line up for an out-of-date direction.
     if (!world.travelling) world.nextDir = this.solar.nextDirection();
+    this.events.step(dt, world);
+    // (Where the dragons are, through their middles, so near rocks can be lined up to cross them.)
+    const mids = world.sharks.map((sh) => {
+      const m = (sh.nodes.length / 4) | 0;
+      return { x: sh.nodes[m * 2], y: sh.nodes[m * 2 + 1] };
+    });
+    this.field.step(dt, this.solar.driftX, this.solar.driftY, this.solar.beltDensity, this.width, this.height, mids);
     world.obstacles = this.solar.bodies
       .filter((b) => b.visible && b.r > this.ch * 2.5)
       .map((b) => ({ x: b.x, y: b.y, r: b.r * (b.name === "saturn" ? 2.1 : 1) }));
@@ -619,6 +644,103 @@ export class AsciiRenderer {
     this.drawFish();
     this.drawSharks(t);
     this.drawEyeGlow();
+  }
+
+  /**
+   * One belt rock on the fine grid: a lumpy ellipse turning slowly in place, shaded as a
+   * round-ish body lit from the Sun's direction, with a little light left on the night side so
+   * dark rock still reads against the sky.
+   */
+  private paintRock(sky: FineSky, x: number, y: number, R: number, a: Asteroid | NearRock, t: number, sunX: number, sunY: number, kr: number, kg: number, kb: number, alpha: number) {
+    const { cw, ch } = this.fineCell!;
+    kr *= alpha;
+    kg *= alpha;
+    kb *= alpha;
+    const turn = a.seed + a.spin * t;
+    const ct = Math.cos(turn);
+    const st = Math.sin(turn);
+    // Light: from the Sun across the screen, and partly from in front.
+    let lx = sunX - x;
+    let ly = sunY - y;
+    const ll = Math.hypot(lx, ly) || 1;
+    lx = (lx / ll) * 0.8;
+    ly = (ly / ll) * 0.8;
+    const lz = 0.6;
+    // Small stones: a few cells, lit side brighter; no outline detail to draw at that size.
+    if (R < 3) {
+      const cc = Math.floor(x / cw);
+      const rc = Math.floor(y / ch);
+      const rr = Math.max(0, Math.round(R / cw) - 1);
+      const rv = Math.max(0, Math.round(R / ch) - 1);
+      for (let r = -rv; r <= rv; r++)
+        for (let c = -rr; c <= rr; c++) {
+          const k = 0.55 + 0.6 * ((c * cw * lx + r * ch * ly) / R);
+          if (!sky.onBody(cc + c, rc + r)) sky.plot(cc + c, rc + r, kr * k, kg * k, kb * k);
+        }
+      return;
+    }
+    const elong = 0.62 + 0.3 * ((a.seed * 7.3) % 1);
+    const cs1 = Math.cos(a.seed);
+    const sn1 = Math.sin(a.seed);
+    const cs2 = Math.cos(a.seed * 2.1);
+    const sn2 = Math.sin(a.seed * 2.1);
+    const c0 = Math.floor((x - R * 1.3) / cw);
+    const c1 = Math.ceil((x + R * 1.3) / cw);
+    const r0 = Math.floor((y - R * 1.3) / ch);
+    const r1 = Math.ceil((y + R * 1.3) / ch);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const dx = (c + 0.5) * cw - x;
+        const dy = (r + 0.5) * ch - y;
+        // Into the rock's own turning frame, stretched along its long axis.
+        const u = (dx * ct + dy * st) / R;
+        const v = (-dx * st + dy * ct) / (R * elong);
+        // Lumpy outline from the angle's 2nd and 3rd harmonics (multiple-angle formulas, no trig).
+        const rho = Math.hypot(u, v) || 1;
+        const ca = u / rho;
+        const sa = v / rho;
+        const c3 = ca * (4 * ca * ca - 3);
+        const s3 = sa * (3 - 4 * sa * sa);
+        const lump = 1 + 0.13 * (s3 * cs1 + c3 * sn1) + 0.07 * ((ca * ca - sa * sa) * sn2 + 2 * ca * sa * cs2);
+        const d2 = (u * u + v * v) / (lump * lump);
+        if (d2 > 1) continue;
+        const nz = Math.sqrt(1 - d2);
+        // Normal back in screen space (the stretch undone only roughly; enough for shading).
+        const nu = u / lump;
+        const nv = v / lump;
+        const nx = nu * ct - nv * st;
+        const ny = nu * st + nv * ct;
+        const lit = Math.max(0, nx * lx + ny * ly + nz * lz);
+        // Pitted surface: a little cell-scale mottling.
+        const mott = 0.85 + 0.3 * hash3(c, r, Math.floor(a.seed));
+        const k = (0.12 + 1.15 * lit) * mott;
+        if (!sky.onBody(c, r)) sky.plot(c, r, kr * k, kg * k, kb * k);
+      }
+    }
+  }
+
+  /** One rock of the near field: brighter the nearer it is (less of the sunlight lost to dust between). */
+  private paintNear(sky: FineSky, r: NearRock, t: number, sunX: number, sunY: number) {
+    const [kr, kg, kb] = ROCK_RGB[r.kind];
+    const near = Math.min(1.35, 0.75 + 0.25 / r.z);
+    this.paintRock(sky, r.x, r.y, BeltField.radius(r), r, t, sunX, sunY, kr * near, kg * near, kb * near, BeltField.alpha(r));
+  }
+
+  /**
+   * The nearest belt rocks, drawn over the dragons (the engine lays this canvas on top of them),
+   * or null when there are none in view.
+   */
+  frontLayer(t: number): HTMLCanvasElement | null {
+    if (!this.frontUsed || !this.fineCell) return null;
+    const { cw, ch } = this.fineCell;
+    const front = this.front;
+    front.resize(this.width, this.height, this.dpr, cw, ch);
+    front.clear();
+    const sunX = this.solar.sunX;
+    const sunY = this.solar.sunY;
+    for (const r of this.field.rocks) if (r.z < FRONT_DEPTH) this.paintNear(front, r, t, sunX, sunY);
+    front.paint();
+    return front.canvas;
   }
 
   /**
@@ -675,17 +797,36 @@ export class AsciiRenderer {
         sky.plotGlyph(c, r + d, sr * kk, sg * kk, sb * kk, g);
       }
     }
-    // The asteroid belt: small warm-grey specks, bigger rocks a few cells across.
+    // The asteroid belt: a haze of faint specks, small stones, and now and then a big rock,
+    // lumpy and tumbling slowly, lit from the Sun.
+    const { width: W2, height: H2 } = this;
+    const sunX = this.solar.sunX;
+    const sunY = this.solar.sunY;
     for (const a of this.solar.belt) {
       const p = this.solar.asteroidScreen(a);
-      const v = 95 + a.size * 130;
-      const c = Math.floor(p.sx / cw);
-      const r = Math.floor(p.sy / ch);
-      const rad = Math.round((a.size > 0.9 ? 2 : a.size > 0.5 ? 1 : 0) / Math.max(1, cw));
-      for (let dr = -rad; dr <= rad; dr++)
-        for (let dc = -rad; dc <= rad; dc++)
-          if (dc * dc + dr * dr <= rad * rad + 0.5) sky.plotGlyph(c + dc, r + dr, v, v * 0.94, v * 0.86, dc === 0 && dr === 0 ? 3 : 5);
+      if (p.sx < -40 || p.sy < -40 || p.sx > W2 + 40 || p.sy > H2 + 40) continue;
+      const [kr, kg, kb] = ROCK_RGB[a.kind];
+      if (a.size < 0.55) {
+        // Specks: dust-faint to plainly visible, a cell each.
+        const v = 0.45 + a.size * 1.2;
+        sky.plotGlyph(Math.floor(p.sx / cw), Math.floor(p.sy / ch), kr * v, kg * v, kb * v, a.size < 0.1 ? 8 : a.size < 0.3 ? 7 : 6);
+        continue;
+      }
+      // Stones and rocks: radius in screen px, a few for stones, up to about eleven for big rocks,
+      // and the rare giant, a Vesta among them, about twice that.
+      const R = a.size < 0.85 ? 1.5 + 3 * (a.size - 0.55) : a.size < 0.995 ? 4 + 80 * (a.size - 0.85) ** 1.3 : 18 + 900 * (a.size - 0.995);
+      this.paintRock(sky, p.sx, p.sy, R, a, t, sunX, sunY, kr, kg, kb, 1);
     }
+    // The rocks around the dragons: those behind them here, the nearest in front (frontLayer).
+    this.frontUsed = false;
+    for (const r of this.field.rocks) {
+      if (r.z < FRONT_DEPTH) {
+        this.frontUsed = true;
+        continue;
+      }
+      this.paintNear(sky, r, t, sunX, sunY);
+    }
+    this.events.paint(sky, cw, ch);
     sky.paint();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(sky.canvas, 0, 0);

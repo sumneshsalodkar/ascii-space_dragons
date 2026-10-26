@@ -91,7 +91,13 @@ const LUNA_ROWS = 3.1;
 
 const BELT_INNER = 2.15;
 const BELT_OUTER = 3.3;
-const BELT_COUNT = 2400;
+/**
+ * Rocks in the belt. Far more than the real belt shows a passer-by (its rocks are typically a
+ * million km apart), as with the moons' sizes: enough to read as a band when crossing it.
+ */
+const BELT_COUNT = 30000;
+/** A belt rock's composition, by the main spectral classes: carbon-dark, stony, metallic. */
+export const ASTEROID_TYPES = ["C", "S", "M"] as const;
 
 /** Simulated days per real second. A year takes about 24 minutes. */
 const DAYS_PER_SECOND = 0.25;
@@ -201,6 +207,10 @@ export interface Asteroid {
   rate: number;
   lift: number;
   size: number;
+  /** Spectral class (index into ASTEROID_TYPES), tumble rate (rad/s) and outline seed. */
+  kind: number;
+  spin: number;
+  seed: number;
 }
 
 export interface SolarOptions {
@@ -291,15 +301,32 @@ export class SolarSystem {
       lumpy: name in SATELLITES && SATELLITES[name as SatelliteName].lumpy,
       pos: [0, 0, 0],
     }));
+    // The belt has its own seeded random numbers, so it is the same belt every time and adding
+    // rocks never changes anything else the scene draws at random (the dragons' starts included).
+    let x = 0x2545f491;
+    const rnd = () => {
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      return (x >>> 0) / 4294967296;
+    };
     for (let i = 0; i < BELT_COUNT; i++) {
       // Denser toward the middle of the belt.
-      const a = BELT_INNER + (BELT_OUTER - BELT_INNER) * (0.5 + 0.5 * (Math.random() + Math.random() - 1));
+      const a = BELT_INNER + (BELT_OUTER - BELT_INNER) * (0.5 + 0.5 * (rnd() + rnd() - 1));
+      const k = rnd();
       this.belt.push({
         a,
-        angle: Math.random() * TAU,
+        angle: rnd() * TAU,
         rate: TAU / (365.256 * Math.pow(a, 1.5)),
-        lift: (Math.random() + Math.random() - 1) * 0.5,
-        size: Math.pow(Math.random(), 4),
+        // Height above the orbital plane as a share of the orbit's radius: the belt's orbits are
+        // tilted about 10° on average (some past 20°), so it is a thick ring, not a line.
+        lift: (rnd() + rnd() + rnd() - 1.5) * 0.5,
+        size: Math.pow(rnd(), 4),
+        // Roughly the belt's mix: mostly dark carbon rock, stony ones common, metallic rare
+        // (stony ones crowd the inner belt, dark ones the outer).
+        kind: k < 0.12 ? 2 : k < 0.12 + 0.55 * clamp((3.0 - a) / 0.9, 0.15, 0.85) ? 1 : 0,
+        spin: (rnd() - 0.5) * 0.6,
+        seed: rnd() * 1000,
       });
     }
   }
@@ -417,11 +444,23 @@ export class SolarSystem {
     };
   }
 
+  /**
+   * How deep in the asteroid belt the view is: 0 outside, rising to 1 through its middle (its
+   * rocks crowd toward the middle), for the field of rocks the dragons fly through.
+   */
+  get beltDensity() {
+    const r = this.camR;
+    const a = this.orbitRadius(BELT_INNER);
+    const b = this.orbitRadius(BELT_OUTER);
+    const w = (b - a) * 0.25;
+    return smoothstep(a - w, a + w, r) * (1 - smoothstep(b - w, b + w, r)) * (0.55 + 0.45 * Math.sin(Math.PI * clamp((r - a) / (b - a), 0, 1)));
+  }
+
   /** Screen position of a belt asteroid. */
   asteroidScreen(a: Asteroid) {
     const r = this.orbitRadius(a.a);
     const ang = a.angle - this.camAngle;
-    return this.project(r * Math.cos(ang), r * Math.sin(ang), a.lift * this.rowHeight);
+    return this.project(r * Math.cos(ang), r * Math.sin(ang), a.lift * r * 0.33);
   }
 
   private place() {

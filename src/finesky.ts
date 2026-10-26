@@ -79,6 +79,13 @@ export class FineSky {
     this.target = this.cells;
   }
 
+  /** Empty every cell (for a layer that keeps no bodies, drawn over the dragons). */
+  clear() {
+    for (let i = 3; i < this.cells.length; i += 4) this.cells[i] = NONE;
+    for (let i = 3; i < this.bodyCells.length; i += 4) this.bodyCells[i] = NONE;
+    this.target = this.cells;
+  }
+
   /** Key of the last bodies drawn (positions, sizes, time step), to know when to redraw them. */
   bodiesKey = "";
 
@@ -117,6 +124,30 @@ export class FineSky {
     c[i + 1] = clamp(Math.round(g), 0, 255);
     c[i + 2] = clamp(Math.round(b), 0, 255);
     c[i + 3] = clamp(glyph, 0, RAMP.length - 2);
+  }
+
+  /** Whether a planet, moon or ring covers a cell. */
+  onBody(col: number, row: number) {
+    if (col < 0 || row < 0 || col >= this.cols || row >= this.rows) return true;
+    return this.target === this.cells && this.bodyCells[(row * this.cols + col) * 4 + 3] !== NONE;
+  }
+
+  /**
+   * Add light to a cell (a glow, a flame, a comet's tail), over whatever the sky already shows
+   * there but never over a planet; its character follows from the new colour.
+   */
+  add(col: number, row: number, r: number, g: number, b: number) {
+    if (this.onBody(col, row)) return;
+    const i = (row * this.cols + col) * 4;
+    const c = this.target;
+    const had = c[i + 3] !== NONE;
+    const nr = (had ? c[i] : 0) + r;
+    const ng = (had ? c[i + 1] : 0) + g;
+    const nb = (had ? c[i + 2] : 0) + b;
+    c[i] = clamp(Math.round(nr), 0, 255);
+    c[i + 1] = clamp(Math.round(ng), 0, 255);
+    c[i + 2] = clamp(Math.round(nb), 0, 255);
+    c[i + 3] = glyphFor(nr, ng, nb);
   }
 
   /** Whether a cell already holds something (a planet, say), so background specks stay off it. */

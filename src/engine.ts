@@ -160,6 +160,12 @@ export class OceanEngine {
       this.ctx.setTransform(1, 0, 0, 1, 0, 0);
       this.ctx.drawImage(this.dragons.canvas, 0, 0, this.canvas.width, this.canvas.height);
     }
+    // Belt rocks nearer than the dragons pass in front of them.
+    const front = this.renderer.frontLayer(this.world.time);
+    if (front) {
+      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.ctx.drawImage(front, 0, 0, this.canvas.width, this.canvas.height);
+    }
   }
 
   private onVisibility = () => {
