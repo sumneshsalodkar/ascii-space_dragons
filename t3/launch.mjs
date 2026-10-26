@@ -51,7 +51,6 @@ async function main() {
   let list = await targets();
   if (!list) {
     if (t3Running()) {
-      console.log("T3 Code is open without the scene; restarting it…");
       const quit = spawn("osascript", ["-e", 'quit app "T3 Code (Nightly)"'], { stdio: "ignore" });
       quit.on("error", (error) => fail(new Error(`Couldn't ask T3 Code to quit: ${error.message}`)));
       quit.on("exit", (code) => {
