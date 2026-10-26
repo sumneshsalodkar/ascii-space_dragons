@@ -15,9 +15,6 @@ let bundle;
 try {
   bundle = readFileSync(fileURLToPath(new URL("../dist-t3/space-dragons.js", import.meta.url)), "utf8");
 } catch (error) {
-  console.error(error.code === "ENOENT"
-    ? "The scene bundle is missing. Please run npm run t3."
-    : `Couldn't read the scene bundle: ${error.message}`);
   process.exit(1);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -33,7 +30,6 @@ async function targets() {
 }
 
 function fail(error) {
-  console.error(error.message);
   process.exit(1);
 }
 
@@ -80,7 +76,6 @@ async function main() {
     }
   }
   if (!page) {
-    console.error("T3 Code's window didn't appear on the debugging port. Is another copy of T3 Code already open? Quit it and try again.");
     process.exit(1);
   }
   // Give the app a moment to finish building its page.
@@ -90,7 +85,6 @@ async function main() {
   let id = 0;
   const pending = new Map();
   ws.onclose = () => {
-    console.log("T3 Code closed.");
     process.exit(0);
   };
   ws.onerror = () => fail(new Error("The connection to T3 Code failed. Please check T3 Code and run npm run t3 again."));
@@ -147,7 +141,6 @@ async function main() {
   // Each run registers it, so on a reload only the first copy loads the scene.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `if (!window.__spaceDragonsLoading) { window.__spaceDragonsLoading = true; ${bundle}\n}` });
   await evaluate(bundle);
-  console.log("Space dragons loaded into T3 Code. Keep this running; Ctrl+C stops it (the scene stays until the window reloads).");
 }
 
 main().catch(fail);
