@@ -3,10 +3,11 @@
  *
  * A fixed, full-window canvas sits under the app (pointer events pass through), dimmed so
  * text stays readable, and the app's own page backgrounds are made see-through so the scene
- * shows behind them. It pauses while the window is hidden. Running it again replaces it.
+ * shows behind them. It pauses while the window is hidden, and eases off when not in use (POWER). Running it again replaces it.
  */
 import { cellOptions } from "../src/puppet";
 import { OceanEngine } from "../src";
+import type { PowerPolicy } from "../src/engine";
 
 declare global {
   interface Window {
@@ -16,6 +17,13 @@ declare global {
 
 /** How strongly the scene shows behind the chat (0–1). */
 const STRENGTH = 0.55;
+
+/**
+ * Running all day behind the app: full speed only while you are in T3 Code; half the frames
+ * while you work in another app or run on battery; stopped after five minutes with neither
+ * focus nor input (a locked screen, time away). Every movement stays the same.
+ */
+const POWER: PowerPolicy = { focusedFps: 60, unfocusedFps: 30, batteryFps: 30, idlePause: 300, maxDpr: 2 };
 
 function mount() {
   const old = window.__spaceDragons;
@@ -40,6 +48,7 @@ function mount() {
   `;
   document.head.append(style);
   const engine = new OceanEngine(canvas);
+  engine.setPowerPolicy(POWER);
   window.__spaceDragons = { engine, canvas, style, cellOptions };
 }
 

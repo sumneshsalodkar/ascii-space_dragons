@@ -79,12 +79,12 @@ let fontFamily = "ui-monospace, Menlo, monospace";
 let W = 0;
 let H = 0;
 let dpr = 1;
-// Every dragon is drawn here, at one pixel per cut-out pixel of the biggest dragon.
+// Everything happens on the graphics card, in this one context: the dragons are drawn into an
+// off-screen picture (one pixel per cut-out pixel of the biggest dragon), shrunk through the
+// converter's filter to one value per character cell, and painted as characters onto this
+// canvas, which is laid over the scene. Nothing is read back to the processor.
 const glCanvas = document.createElement("canvas");
-const gl = glCanvas.getContext("webgl2", { premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false, depth: true })!;
-// The converter's step: filter + shrink to one pixel per character.
-const small = document.createElement("canvas");
-const sctx = small.getContext("2d", { willReadFrequently: true })!;
+const gl = glCanvas.getContext("webgl2", { premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false, depth: false })!;
 
 // ── the puppet: a grid over the photo, each point with a height and a body/wing weight ──
 
@@ -422,12 +422,58 @@ void main() {
   gl.useProgram(meshProg);
 }
 
+// The off-screen picture the dragons are drawn into (with depth, for planets in front), and the
+// one-value-per-cell result of the converter's step.
+let picFbo: WebGLFramebuffer;
+let picTex: WebGLTexture;
+let picDepth: WebGLRenderbuffer;
+let picW = 0;
+let picH = 0;
+let cellFbo: WebGLFramebuffer;
+let cellTex: WebGLTexture;
+let cellCols = 0;
+let cellRows = 0;
+const PIC_UNIT = 2;
+const CELL_UNIT = 3;
+const ATLAS_UNIT = 4;
+
+function texture(unit: number, filter: number) {
+  const t = gl.createTexture()!;
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.activeTexture(gl.TEXTURE0);
+  return t;
+}
+
 /** Clear the shared w×h picture before the dragons are drawn into it. */
 function clearMesh(w: number, h: number) {
-  if (glCanvas.width !== w || glCanvas.height !== h) {
-    glCanvas.width = w;
-    glCanvas.height = h;
+  if (!picFbo) {
+    // Sampled bilinearly from the full picture, as the converter's canvas shrink does.
+    picTex = texture(PIC_UNIT, gl.LINEAR);
+    picDepth = gl.createRenderbuffer()!;
+    picFbo = gl.createFramebuffer()!;
   }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, picFbo);
+  if (picW !== w || picH !== h) {
+    picW = w;
+    picH = h;
+    gl.activeTexture(gl.TEXTURE0 + PIC_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, picTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, picDepth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, picTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, picDepth);
+  }
+  gl.useProgram(meshProg);
+  gl.bindVertexArray(meshVao);
+  gl.enable(gl.BLEND);
+  gl.enable(gl.DEPTH_TEST);
   gl.viewport(0, 0, w, h);
   gl.clearColor(0, 0, 0, 0);
   gl.clearDepth(1);
@@ -849,22 +895,61 @@ function buildAtlas() {
   }
 }
 
-// ── characters on the graphics card: one pass paints every cell's glyph from the atlas ──
+// ── characters on the graphics card ──
 
-/** Per cell: glyph index (255 = none) and how much dragon covers it (0–255), for an opaque body. */
-let cells = new Uint8Array(0);
-const screenGL = document.createElement("canvas");
-const sgl = screenGL.getContext("webgl2", { premultipliedAlpha: true, antialias: false })!;
-let sProg: WebGLProgram | null = null;
-let cellTex: WebGLTexture;
+let convProg: WebGLProgram | null = null;
+let screenProg: WebGLProgram;
+let quadVao: WebGLVertexArrayObject;
 let atlasTex: WebGLTexture;
 let atlasUploaded = "";
+const cu: Record<string, WebGLUniformLocation> = {};
 const su: Record<string, WebGLUniformLocation> = {};
-function setupScreenGL() {
+
+function program(vs: string, fs: string) {
+  const sh = (type: number, src: string) => {
+    const x = gl.createShader(type)!;
+    gl.shaderSource(x, src);
+    gl.compileShader(x);
+    if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x) ?? "shader");
+    return x;
+  };
+  const p = gl.createProgram()!;
+  gl.attachShader(p, sh(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+  gl.bindAttribLocation(p, 0, "aPos");
+  gl.linkProgram(p);
+  return p;
+}
+
+function setupCharacters() {
   const vs = `#version 300 es
 in vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
-  const fs = `#version 300 es
-precision highp float; precision highp usampler2D;
+  // The converter's step, per cell: the picture sampled bilinearly at the cell's centre (as the
+  // canvas shrink does), through the filter (contrast 150%, then invert: 1.25 − 1.5 × colour, on
+  // straight, not premultiplied, colour), rounded to bytes as the canvas would hand them back,
+  // then the brightness ramp. Out: glyph index (255 = none) and how much dragon covers the cell.
+  const conv = `#version 300 es
+precision highp float;
+uniform sampler2D uPic; uniform vec2 uPicSize; uniform vec2 uStep; uniform float uLast;
+out vec4 o;
+void main() {
+  vec2 cr = floor(gl_FragCoord.xy);
+  vec2 p = (cr + 0.5) * uStep;
+  // The picture is stored bottom-up: picture row y is texture row picH − y.
+  vec4 c = texture(uPic, vec2(p.x, uPicSize.y - p.y) / uPicSize);
+  float a = floor(c.a * 255.0 + 0.5);
+  float cover = min(255.0, a * 4.0) / 255.0;
+  if (a < 16.0) { o = vec4(1.0, cover, 0.0, 1.0); return; }
+  vec3 straight = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
+  vec3 b = floor(clamp(1.25 - 1.5 * straight, 0.0, 1.0) * 255.0 + 0.5);
+  float g = floor(dot(b, vec3(0.3, 0.59, 0.11)) * uLast / 255.0);
+  // The dragon's darkest parts keep a faint dot rather than a hole, so its body reads whole.
+  if (g >= uLast) g = uLast - 1.0;
+  o = vec4(g / 255.0, cover, 0.0, 1.0);
+}`;
+  // Every cell's character from the atlas, over the dragon's own dark body (premultiplied).
+  const screen = `#version 300 es
+precision highp float;
 uniform sampler2D uCells; uniform sampler2D uAtlas;
 uniform vec2 uCell; uniform vec2 uSlot; uniform float uPad; uniform float uH; uniform vec2 uGrid;
 out vec4 o;
@@ -878,106 +963,80 @@ void main() {
   if (g > 254.0) { o = vec4(0.0, 0.0, 0.0, cover); return; }
   vec2 local = floor(p - cr * uCell);
   vec4 ink = texelFetch(uAtlas, ivec2(g * uSlot.x + uPad + local.x, uPad + local.y), 0);
-  // The character over the dragon's own dark body (premultiplied).
   o = vec4(ink.rgb, ink.a + (1.0 - ink.a) * cover);
 }`;
-  const sh = (type: number, src: string) => {
-    const x = sgl.createShader(type)!;
-    sgl.shaderSource(x, src);
-    sgl.compileShader(x);
-    if (!sgl.getShaderParameter(x, sgl.COMPILE_STATUS)) throw new Error(sgl.getShaderInfoLog(x) ?? "shader");
-    return x;
-  };
-  sProg = sgl.createProgram()!;
-  sgl.attachShader(sProg, sh(sgl.VERTEX_SHADER, vs));
-  sgl.attachShader(sProg, sh(sgl.FRAGMENT_SHADER, fs));
-  sgl.linkProgram(sProg);
-  sgl.useProgram(sProg);
-  for (const n of ["uCells", "uAtlas", "uCell", "uSlot", "uPad", "uH", "uGrid"]) su[n] = sgl.getUniformLocation(sProg, n)!;
-  const quad = sgl.createBuffer();
-  sgl.bindBuffer(sgl.ARRAY_BUFFER, quad);
-  sgl.bufferData(sgl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), sgl.STATIC_DRAW);
-  const a = sgl.getAttribLocation(sProg, "aPos");
-  sgl.enableVertexAttribArray(a);
-  sgl.vertexAttribPointer(a, 2, sgl.FLOAT, false, 0, 0);
-  const tex = () => {
-    const t = sgl.createTexture()!;
-    sgl.bindTexture(sgl.TEXTURE_2D, t);
-    sgl.texParameteri(sgl.TEXTURE_2D, sgl.TEXTURE_MIN_FILTER, sgl.NEAREST);
-    sgl.texParameteri(sgl.TEXTURE_2D, sgl.TEXTURE_MAG_FILTER, sgl.NEAREST);
-    sgl.texParameteri(sgl.TEXTURE_2D, sgl.TEXTURE_WRAP_S, sgl.CLAMP_TO_EDGE);
-    sgl.texParameteri(sgl.TEXTURE_2D, sgl.TEXTURE_WRAP_T, sgl.CLAMP_TO_EDGE);
-    return t;
-  };
-  cellTex = tex();
-  atlasTex = tex();
-  sgl.uniform1i(su.uCells, 0);
-  sgl.uniform1i(su.uAtlas, 1);
+  convProg = program(vs, conv);
+  for (const n of ["uPic", "uPicSize", "uStep", "uLast"]) cu[n] = gl.getUniformLocation(convProg, n)!;
+  screenProg = program(vs, screen);
+  for (const n of ["uCells", "uAtlas", "uCell", "uSlot", "uPad", "uH", "uGrid"]) su[n] = gl.getUniformLocation(screenProg, n)!;
+  quadVao = gl.createVertexArray()!;
+  gl.bindVertexArray(quadVao);
+  const quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  cellTex = texture(CELL_UNIT, gl.NEAREST);
+  cellFbo = gl.createFramebuffer()!;
+  atlasTex = texture(ATLAS_UNIT, gl.NEAREST);
 }
 
-function drawCellsGPU(cols: number, rows: number) {
-  if (!sProg) setupScreenGL();
-  const w = Math.round(W * dpr);
-  const h = Math.round(H * dpr);
-  if (screenGL.width !== w || screenGL.height !== h) {
-    screenGL.width = w;
-    screenGL.height = h;
-  }
-  sgl.viewport(0, 0, w, h);
-  sgl.activeTexture(sgl.TEXTURE0);
-  sgl.bindTexture(sgl.TEXTURE_2D, cellTex);
-  sgl.pixelStorei(sgl.UNPACK_ALIGNMENT, 1);
-  sgl.texImage2D(sgl.TEXTURE_2D, 0, sgl.RG8, cols, rows, 0, sgl.RG, sgl.UNSIGNED_BYTE, cells);
-  sgl.activeTexture(sgl.TEXTURE1);
-  sgl.bindTexture(sgl.TEXTURE_2D, atlasTex);
-  if (atlasUploaded !== atlasKey) {
-    sgl.pixelStorei(sgl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    sgl.texImage2D(sgl.TEXTURE_2D, 0, sgl.RGBA, sgl.RGBA, sgl.UNSIGNED_BYTE, atlas);
-    atlasUploaded = atlasKey;
-  }
-  sgl.uniform2f(su.uCell, cwF * dpr, chF * dpr);
-  sgl.uniform2f(su.uSlot, atlasW, atlasH);
-  sgl.uniform1f(su.uPad, PAD);
-  sgl.uniform1f(su.uH, h);
-  sgl.uniform2f(su.uGrid, cols, rows);
-  sgl.drawArrays(sgl.TRIANGLE_STRIP, 0, 4);
-}
-
-/** The converter's step on the moved picture: shrink through the filter to one pixel per cell, then a character per pixel. */
+/** The converter's step on the moved picture, then the characters onto the canvas. */
 function drawCharacters(k0: number) {
+  if (!convProg) setupCharacters();
   const cols = Math.ceil(W / cwF);
   const rows = Math.ceil(H / chF);
-  if (small.width !== cols || small.height !== rows) {
-    small.width = cols;
-    small.height = rows;
+  gl.disable(gl.DEPTH_TEST);
+  gl.disable(gl.BLEND);
+  gl.bindVertexArray(quadVao);
+
+  // Shrink through the filter to one value per cell.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, cellFbo);
+  if (cellCols !== cols || cellRows !== rows) {
+    cellCols = cols;
+    cellRows = rows;
+    gl.activeTexture(gl.TEXTURE0 + CELL_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, cellTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, cellTex, 0);
+    gl.activeTexture(gl.TEXTURE0);
   }
-  sctx.clearRect(0, 0, cols, rows);
-  sctx.filter = FILTER;
-  // Source size in picture pixels covering exactly cols × rows cells.
-  sctx.drawImage(glCanvas, 0, 0, (cols * cwF) / k0, (rows * chF) / k0, 0, 0, cols, rows);
-  sctx.filter = "none";
-  const px = sctx.getImageData(0, 0, cols, rows).data;
-  const last = NORMAL_RAMP.length - 1;
-  let count = 0;
-  if (cells.length !== cols * rows * 2) cells = new Uint8Array(cols * rows * 2);
-  for (let k = 0, i = 0; k < cols * rows; k++, i += 4) {
-    // The body is solid wherever the dragon covers the cell, even where its character is a
-    // space, so planets behind never show through it.
-    // (The photo's wing membranes are a little see-through from the background removal; the
-    // body behind the characters is solid all the same, fading only at the very edge.)
-    cells[k * 2 + 1] = Math.min(255, px[i + 3] * 4);
-    if (px[i + 3] < 16) {
-      cells[k * 2] = 255;
-      continue;
-    }
-    const g = Math.floor(((0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]) * last) / 255);
-    // The dragon's darkest parts keep a faint dot rather than a hole, so its body reads whole.
-    cells[k * 2] = g === last ? last - 1 : g;
-    if (g !== last) count++;
-  }
+  gl.viewport(0, 0, cols, rows);
+  gl.useProgram(convProg);
+  gl.uniform1i(cu.uPic, PIC_UNIT);
+  gl.uniform2f(cu.uPicSize, picW, picH);
+  // Picture pixels per cell: the converter shrinks cols × rows cells' worth of picture to cols × rows.
+  gl.uniform2f(cu.uStep, cwF / k0, chF / k0);
+  gl.uniform1f(cu.uLast, NORMAL_RAMP.length - 1);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+  // The characters, onto the canvas.
   buildAtlas();
-  drawCellsGPU(cols, rows);
-  return count;
+  if (atlasUploaded !== atlasKey) {
+    gl.activeTexture(gl.TEXTURE0 + ATLAS_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas);
+    gl.activeTexture(gl.TEXTURE0);
+    atlasUploaded = atlasKey;
+  }
+  const w = Math.round(W * dpr);
+  const h = Math.round(H * dpr);
+  if (glCanvas.width !== w || glCanvas.height !== h) {
+    glCanvas.width = w;
+    glCanvas.height = h;
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(screenProg);
+  gl.uniform1i(su.uCells, CELL_UNIT);
+  gl.uniform1i(su.uAtlas, ATLAS_UNIT);
+  gl.uniform2f(su.uCell, cwF * dpr, chF * dpr);
+  gl.uniform2f(su.uSlot, atlasW, atlasH);
+  gl.uniform1f(su.uPad, PAD);
+  gl.uniform1f(su.uH, h);
+  gl.uniform2f(su.uGrid, cols, rows);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 
 
@@ -1038,7 +1097,7 @@ function overlapsAny(sh: Shark, discs: { x: number; y: number; r: number }[]) {
 export class DragonLayer {
   /** The wing-bend settings, for side-by-side checks from the console. */
   readonly wing = WING;
-  readonly canvas = screenGL;
+  readonly canvas = glCanvas;
   private ready = false;
   private states = new Map<number, DragonState>();
 

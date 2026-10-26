@@ -7,6 +7,26 @@ const STEP = 1 / 60;
 const MAX_STEPS = 4;
 
 /**
+ * How hard the scene may work, for running all day behind an app. The simulation always runs
+ * at its fixed 60 steps a second, so every movement is the same; only how often a frame is
+ * drawn, and how finely, changes.
+ */
+export interface PowerPolicy {
+  /** Frames a second while its window has focus, and while it doesn't (e.g. working in another app). */
+  focusedFps: number;
+  unfocusedFps: number;
+  /** Frames a second on battery (the lower of this and the above applies). */
+  batteryFps: number;
+  /** Stop drawing after this many seconds without focus or input (a locked screen, a walk away). */
+  idlePause: number;
+  /** Most device pixels per CSS pixel to draw at (2 = full Retina, 1 = half). */
+  maxDpr: number;
+}
+
+/** Full quality, never throttled: the standalone page. */
+export const FULL_POWER: PowerPolicy = { focusedFps: 60, unfocusedFps: 60, batteryFps: 60, idlePause: Infinity, maxDpr: 2 };
+
+/**
  * Wires World + AsciiRenderer to a canvas: fixed-timestep loop, resize,
  * pointer input, pausing off-screen, and prefers-reduced-motion.
  */
@@ -30,6 +50,10 @@ export class OceanEngine {
   private resizeObserver: ResizeObserver;
   private intersectionObserver: IntersectionObserver;
   private disposed = false;
+  private power: PowerPolicy = FULL_POWER;
+  private onBattery = false;
+  private lastInput = performance.now();
+  private lastDraw = 0;
 
   /**
    * fastForward runs the whole scene that many times faster (dragons, camera tour, travel
@@ -65,6 +89,19 @@ export class OceanEngine {
     window.addEventListener("pointerdown", this.onPointerDown, { passive: true });
     document.documentElement.addEventListener("pointerleave", this.onPointerLeave);
     window.addEventListener("blur", this.onPointerLeave);
+    window.addEventListener("focus", this.onActivity);
+    window.addEventListener("keydown", this.onActivity, { passive: true });
+    // On battery or not (Chromium's Battery Status API; absent elsewhere, then treated as plugged in).
+    (navigator as Navigator & { getBattery?: () => Promise<{ charging: boolean; addEventListener(t: string, f: () => void): void }> })
+      .getBattery?.()
+      .then((b) => {
+        const update = () => {
+          this.onBattery = !b.charging;
+        };
+        update();
+        b.addEventListener("chargingchange", update);
+      })
+      .catch(() => {});
 
     this.resize();
     // Canvas text can't trigger a webfont load; once the mono face is in, redraw.
@@ -94,12 +131,35 @@ export class OceanEngine {
     window.removeEventListener("pointerdown", this.onPointerDown);
     document.documentElement.removeEventListener("pointerleave", this.onPointerLeave);
     window.removeEventListener("blur", this.onPointerLeave);
+    window.removeEventListener("focus", this.onActivity);
+    window.removeEventListener("keydown", this.onActivity);
+  }
+
+  /** Set how hard the scene may work (see PowerPolicy). */
+  setPowerPolicy(policy: PowerPolicy) {
+    this.power = policy;
+    this.resize();
+    this.schedule();
+  }
+
+  /** Device pixels per CSS pixel to draw at. */
+  private pixelRatio() {
+    return Math.min(window.devicePixelRatio || 1, 2, this.power.maxDpr);
+  }
+
+  /** Frames a second allowed right now, or 0 to stop drawing until the user is back. */
+  private allowedFps(now: number) {
+    const focused = document.hasFocus();
+    if (!focused && (now - this.lastInput) / 1000 > this.power.idlePause) return 0;
+    let fps = focused ? this.power.focusedFps : this.power.unfocusedFps;
+    if (this.onBattery) fps = Math.min(fps, this.power.batteryFps);
+    return fps;
   }
 
   private resize() {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = this.pixelRatio();
     this.lastDpr = dpr;
     this.renderer.resize(rect.width, rect.height, dpr);
     this.world.resize(rect.width, rect.height, this.renderer.cellWidth, this.renderer.cellHeight);
@@ -108,6 +168,7 @@ export class OceanEngine {
 
   private schedule() {
     cancelAnimationFrame(this.raf);
+    this.raf = 0;
     // Paused while off-screen or while its window or tab is hidden (minimised, another tab).
     if (this.disposed || !this.visible || document.hidden || this.reducedMotion.matches) return;
     this.last = performance.now();
@@ -115,6 +176,24 @@ export class OceanEngine {
   }
 
   private frame = (now: number) => {
+    if (this.disposed || !this.visible || document.hidden || this.reducedMotion.matches) {
+      this.raf = 0;
+      return;
+    }
+    const fps = this.allowedFps(now);
+    if (fps === 0) {
+      // Idle: stop until focus or input comes back (onActivity restarts it).
+      this.raf = 0;
+      return;
+    }
+    // Throttled: wait out the rest of this frame's slot (a little early, so a 30 fps cap lands on
+    // every other display frame rather than drifting). The time passed still reaches the
+    // simulation on the next drawn frame, so nothing moves differently, only less often drawn.
+    if (fps < 60 && now - this.lastDraw < 1000 / fps - 4) {
+      this.raf = requestAnimationFrame(this.frame);
+      return;
+    }
+    this.lastDraw = now;
     const dt = Math.min(0.1, (now - this.last) / 1000) * this.fastForward;
     this.last = now;
     this.acc += dt;
@@ -148,7 +227,7 @@ export class OceanEngine {
   /** The scene, then the dragons laid over it. */
   private draw(dt: number) {
     // Moving the window to a screen with a different pixel density doesn't resize the canvas.
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = this.pixelRatio();
     if (dpr !== this.lastDpr) this.resize();
     // The whole scene shares the dragons' fine grid, unless the background asks for bigger characters.
     const cell = fineCell(this.world, dpr);
@@ -169,8 +248,7 @@ export class OceanEngine {
   }
 
   private onVisibility = () => {
-    if (document.hidden) cancelAnimationFrame(this.raf);
-    else this.schedule();
+    this.schedule();
   };
 
   private onMotionPreference = () => {
@@ -190,7 +268,14 @@ export class OceanEngine {
     return { x, y, inside };
   }
 
+  /** The user is here (focus, a key, the pointer): note it, and wake from an idle pause. */
+  private onActivity = () => {
+    this.lastInput = performance.now();
+    if (!this.raf) this.schedule();
+  };
+
   private onPointerMove = (e: PointerEvent) => {
+    this.onActivity();
     const { x, y, inside } = this.toLocal(e);
     const p = this.world.pointer;
     p.x = x;

@@ -423,6 +423,13 @@ export class AsciiRenderer {
   private field = new BeltField();
   private front = new FineSky();
   private frontUsed = false;
+  /**
+   * The belt rocks that could reach the screen soon (indices, in drawing order), refreshed every
+   * half second: placing all 30,000 every frame cost as much as the rest of the sky, even at
+   * stops where none of them is in view.
+   */
+  private beltNear: number[] = [];
+  private beltNearUntil = -1;
   private fineFrame = 0;
   private bodiesRedraws = 0;
   private sharkId = 0;
@@ -523,6 +530,7 @@ export class AsciiRenderer {
     this.width = width;
     this.height = height;
     this.dpr = dpr;
+    this.beltNearUntil = -1;
     this.cw = clamp(Math.round(width / 124), 8, 13);
     this.ch = Math.round(this.cw * 1.45);
     this.cols = Math.ceil(width / this.cw);
@@ -802,7 +810,20 @@ export class AsciiRenderer {
     const { width: W2, height: H2 } = this;
     const sunX = this.solar.sunX;
     const sunY = this.solar.sunY;
-    for (const a of this.solar.belt) {
+    const belt = this.solar.belt;
+    if (t >= this.beltNearUntil || t < this.beltNearUntil - 1) {
+      // Half a second ahead, with room for how fast the view is sliding (and then some), so a rock
+      // already counts as near well before it can come into view.
+      const reach = 260 + 1.5 * Math.hypot(this.solar.driftX, this.solar.driftY);
+      this.beltNear.length = 0;
+      for (let i = 0; i < belt.length; i++) {
+        const p = this.solar.asteroidScreen(belt[i]);
+        if (p.sx > -40 - reach && p.sy > -40 - reach && p.sx < W2 + 40 + reach && p.sy < H2 + 40 + reach) this.beltNear.push(i);
+      }
+      this.beltNearUntil = t + 0.5;
+    }
+    for (const i of this.beltNear) {
+      const a = belt[i];
       const p = this.solar.asteroidScreen(a);
       if (p.sx < -40 || p.sy < -40 || p.sx > W2 + 40 || p.sy > H2 + 40) continue;
       const [kr, kg, kb] = ROCK_RGB[a.kind];
