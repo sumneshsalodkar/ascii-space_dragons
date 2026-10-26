@@ -14,6 +14,10 @@ An ASCII solar system with two dragons flying through it, drawn on a canvas.
   dwells at each stop for 5–10 minutes, then travels to the next one. On a
   trip the dragons fly in formation with the view, and they arc around planets
   rather than through them (`src/world.ts`, `src/solar.ts`).
+- Crossing the asteroid belt, rocks pass both behind and in front of the
+  dragons (`src/beltfield.ts`). Every few minutes at a stop, a meteor shower
+  streaks out from one corner of the sky (`src/events.ts`; `?event=meteors`
+  shows one a few seconds in).
 
 ## Run locally
 
@@ -71,7 +75,14 @@ the plain app.
 
 Run `npm run t3:app` once to install "T3 Space" in `/Applications`, next to T3 Code.
 Open it instead of T3 Code to load the scene without a terminal.
-Rerun the command after moving the repo or updating Node.js.
+Rerun the command after moving the repo or updating Node.js. When T3 Code
+updates itself it restarts without the scene: open T3 Space again.
+
+To save power in T3 Code, the scene runs at 60 fps while T3 Code is in front,
+30 fps behind other apps or on battery, and pauses when T3 Code has been in
+the background for five minutes with no input, or while its window is hidden
+or covered (`POWER` in `t3/inject.ts`).
+The dragons move the same either way.
 
 ## What's real and what's scaled
 
