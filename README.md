@@ -69,6 +69,10 @@ Ctrl+C or quitting T3 Code stops the command. After Ctrl+C, the scene stays
 until the window reloads. Quitting and opening T3 Code normally goes back to
 the plain app.
 
+Run `npm run t3:app` once to install "T3 Space" in `/Applications`, next to T3 Code.
+Open it instead of T3 Code to load the scene without a terminal.
+Rerun the command after moving the repo or updating Node.js.
+
 ## What's real and what's scaled
 
 - Real: planets follow Keplerian orbits from J2000 elements, so the scene

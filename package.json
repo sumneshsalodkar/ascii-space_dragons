@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "t3": "vite build --config vite.t3.config.ts && node t3/launch.mjs",
+    "t3:app": "bash t3/app/build.sh",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
