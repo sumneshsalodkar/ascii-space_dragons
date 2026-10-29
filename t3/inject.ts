@@ -40,7 +40,7 @@ function mount() {
   // The page and its main panels go see-through; the app's own content stays above the scene.
   style.textContent = `
     html, body { background: #000 !important; }
-    body > *:not(canvas) { position: relative; z-index: 1; }
+    body > #root { position: relative; z-index: 1; }
     #root, #root > div, main { background: transparent !important; }
     /* T3's page layers (main pane, header, sidebar) paint solid fills; clear only those. */
     #root :is(div, header, main).bg-background,
