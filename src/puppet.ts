@@ -101,6 +101,10 @@ let pos3: Float32Array; // per frame: x, y (picture px on screen), z
 let shade: Float32Array; // per frame: light now ÷ light at rest
 let indexCount = 0;
 let coveredCell = new Uint8Array(0); // grid cells the dragon covers (become triangles)
+// The points the triangles use (shaded and drawn), and those plus their neighbours (posed, since
+// shading a point looks at the points around it). Every other point is never drawn, so skipped.
+let drawnPoints = new Int32Array(0);
+let posedPoints = new Int32Array(0);
 
 /** Light from above and to the top right, as in the photo (x right, y down, z toward the viewer). */
 const LIGHT = (() => {
@@ -162,6 +166,7 @@ function buildMesh() {
   restShade = new Float32Array(n);
   pos3 = new Float32Array(n * 3);
   shade = new Float32Array(n).fill(1);
+  rowWing = new Float64Array(gy * ROW);
   for (let j = 0; j < gy; j++)
     for (let i = 0; i < gx; i++) {
       const k = j * gx + i;
@@ -225,6 +230,20 @@ function buildMesh() {
       idx.push(a, a + 1, a + gx, a + 1, a + gx + 1, a + gx);
     }
   indexCount = idx.length;
+  const drawn = new Uint8Array(gx * gy);
+  for (const k of idx) drawn[k] = 1;
+  const posed = drawn.slice();
+  for (let k = 0; k < gx * gy; k++) {
+    if (!drawn[k]) continue;
+    const i = k % gx;
+    if (i > 0) posed[k - 1] = 1;
+    if (i < gx - 1) posed[k + 1] = 1;
+    if (k >= gx) posed[k - gx] = 1;
+    if (k < gx * (gy - 1)) posed[k + gx] = 1;
+  }
+  const list = (m: Uint8Array) => Int32Array.from(Array.from(m).flatMap((v, k) => (v ? [k] : [])));
+  drawnPoints = list(drawn);
+  posedPoints = list(posed);
   setupGL(new Uint32Array(idx));
 }
 
@@ -496,8 +515,11 @@ const arc = new Float32Array(N);
 
 /** Point and forward direction at distance d (px) from the snout along the render spine, smoothly. */
 function along(d: number, out: { x: number; y: number; tx: number; ty: number }) {
-  let k = 0;
+  // The segment holding d, searched from the last one found (neighbouring points mostly share it).
+  let k = alongK;
+  while (k > 0 && arc[k] >= d) k--;
   while (k < N - 2 && arc[k + 1] < d) k++;
+  alongK = k;
   const seg = arc[k + 1] - arc[k] || 1;
   const u = (d - arc[k]) / seg; // may run past either end: straight on
   const uc = clamp(u, 0, 1);
@@ -513,35 +535,34 @@ function along(d: number, out: { x: number; y: number; tx: number; ty: number })
 /** shade = light on the posed surface ÷ light on the photo's surface, over the grid. */
 function relight(lx: number, ly: number, lz: number) {
   const P = pos3;
-  for (let j = 0; j < gy; j++) {
+  for (const k of drawnPoints) {
+    const j = (k / gx) | 0;
+    const i = k - j * gx;
     const ju = Math.max(0, j - 1) * gx;
     const jd = Math.min(gy - 1, j + 1) * gx;
     const jr = j * gx;
-    for (let i = 0; i < gx; i++) {
-      const k = jr + i;
-      if (restZ[k] < 0.01 && wingW[k] === 0) {
-        shade[k] = 1;
-        continue;
-      }
-      const l = (jr + Math.max(0, i - 1)) * 3;
-      const r = (jr + Math.min(gx - 1, i + 1)) * 3;
-      const u = (ju + i) * 3;
-      const d = (jd + i) * 3;
-      const ax = P[r] - P[l], ay = P[r + 1] - P[l + 1], az = P[r + 2] - P[l + 2];
-      const bx = P[d] - P[u], by = P[d + 1] - P[u + 1], bz = P[d + 2] - P[u + 2];
-      let nx = -(ay * bz - az * by);
-      let ny = -(az * bx - ax * bz);
-      let nz = -(ax * by - ay * bx);
-      const len = Math.hypot(nx, ny, nz) || 1;
-      if (nz < 0) {
-        nx = -nx;
-        ny = -ny;
-        nz = -nz;
-      }
-      // Tilting away from the light darkens a part, but never so far that it sinks into the
-      // starfield: a wing turned away still reads as a wing.
-      shade[k] = clamp((nx * lx + ny * ly + nz * lz) / len / restShade[k], 0.65, 1.4);
+    if (restZ[k] < 0.01 && wingW[k] === 0) {
+      shade[k] = 1;
+      continue;
     }
+    const l = (jr + Math.max(0, i - 1)) * 3;
+    const r = (jr + Math.min(gx - 1, i + 1)) * 3;
+    const u = (ju + i) * 3;
+    const d = (jd + i) * 3;
+    const ax = P[r] - P[l], ay = P[r + 1] - P[l + 1], az = P[r + 2] - P[l + 2];
+    const bx = P[d] - P[u], by = P[d + 1] - P[u + 1], bz = P[d + 2] - P[u + 2];
+    let nx = -(ay * bz - az * by);
+    let ny = -(az * bx - ax * bz);
+    let nz = -(ax * by - ay * bx);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    if (nz < 0) {
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+    }
+    // Tilting away from the light darkens a part, but never so far that it sinks into the
+    // starfield: a wing turned away still reads as a wing.
+    shade[k] = clamp((nx * lx + ny * ly + nz * lz) / len / restShade[k], 0.65, 1.4);
   }
 }
 
@@ -607,14 +628,16 @@ function smoother(x: number) {
 const smax = (x: number, y: number, e: number) => (x + y + Math.sqrt((x - y) * (x - y) + e * e)) / 2;
 const smin = (x: number, y: number, e: number) => -smax(-x, -y, e);
 
-/** Turn (u, v) about the pivot (pu, 0) by angle a, in the wing's plane (+ swings outward toward the tail). */
-function swing(u: number, v: number, pu: number, a: number, out: { u: number; v: number }) {
-  const c = Math.cos(a);
-  const s = Math.sin(a);
+/** Turn (u, v) about the pivot (pu, 0) by the angle whose cosine and sine are c and s, in the wing's plane (+ swings outward toward the tail). */
+function swing(u: number, v: number, pu: number, c: number, s: number, out: { u: number; v: number }) {
   const du = u - pu;
   out.u = pu + du * c - v * s;
   out.v = du * s + v * c;
 }
+let alongK = 0;
+/** Per-row wing values for the current pose (see pose), ROW numbers a row. */
+const ROW = 11;
+let rowWing = new Float64Array(0);
 const sw1 = { u: 0, v: 0 };
 const sw2 = { u: 0, v: 0 };
 const sp1 = { u: 0, v: 0 };
@@ -764,7 +787,34 @@ function pose(sh: Shark, t: number, k0: number, kOut: number, zLift: number, dim
   const nty = p.ty;
 
 
-  for (let k = 0; k < gx * gy; k++) {
+  // Everything about a wing point that depends only on how far out it is (its row), once per row.
+  for (let j = 0; j < gy; j++) {
+    const vy = rest[j * gx * 2 + 1] - AXIS_Y;
+    const side = vy >= 0 ? 1 : -1;
+    const o0 = Math.abs(vy) - hinge;
+    const reach = clamp(o0 / span, 0, 1);
+    const hE = smoother((reach - (WING.elbowAt - WING.blend / 2)) / WING.blend);
+    const hW = smoother((reach - (WING.wristAt - WING.blend / 2)) / WING.blend);
+    const ph = twist * (0.15 + 0.85 * reach);
+    const q = warpPhase(phi - WING.tipLag * reach * reach);
+    let th = rest0 + a * ((WING.flap + WING.tipFlap * reach * reach * reach) * Math.cos(q) + WING.flap2 * Math.cos(2 * q));
+    th += soar * (1 + 0.4 * reach);
+    th = softClamp(th, -TILT_MAX - side * roll, TILT_MAX - side * roll);
+    const r = j * ROW;
+    rowWing[r] = side;
+    rowWing[r + 1] = o0;
+    rowWing[r + 2] = reach;
+    rowWing[r + 3] = Math.cos(foldW * hW);
+    rowWing[r + 4] = Math.sin(foldW * hW);
+    rowWing[r + 5] = Math.cos(foldE * hE);
+    rowWing[r + 6] = Math.sin(foldE * hE);
+    rowWing[r + 7] = Math.cos(ph);
+    rowWing[r + 8] = Math.sin(ph);
+    rowWing[r + 9] = Math.cos(th);
+    rowWing[r + 10] = Math.sin(th);
+  }
+
+  for (const k of posedPoints) {
     const x = rest[k * 2];
     const v = bodyLat[k]; // + is the dragon's right
     const z = restZ[k];
@@ -792,32 +842,29 @@ function pose(sh: Shark, t: number, k0: number, kOut: number, zLift: number, dim
     const w = wingW[k];
     if (w > 0) {
       // Wing: out from the shoulder (o) and back toward the tail (b), in the wing's own plane.
-      const vy = rest[k * 2 + 1] - AXIS_Y;
-      const side = vy >= 0 ? 1 : -1;
-      const o0 = Math.abs(vy) - hinge; // out from the hinge, picture px
+      const r = ((k / gx) | 0) * ROW;
+      const side = rowWing[r];
+      const o0 = rowWing[r + 1]; // out from the hinge, picture px
       const back0 = ROOT_X - x;
-      const reach = clamp(o0 / span, 0, 1);
+      const reach = rowWing[r + 2];
       // Joints, hand first then arm (each carries what lies beyond it), each bend spread broadly
       // across the membrane so it stretches rather than folding over itself.
-      const hE = smoother((reach - (WING.elbowAt - WING.blend / 2)) / WING.blend);
-      const hW = smoother((reach - (WING.wristAt - WING.blend / 2)) / WING.blend);
-      swing(o0, back0, wrist, foldW * hW, sw1);
-      swing(sw1.u, sw1.v, elbow, foldE * hE, sw2);
+      swing(o0, back0, wrist, rowWing[r + 3], rowWing[r + 4], sw1);
+      swing(sw1.u, sw1.v, elbow, rowWing[r + 5], rowWing[r + 6], sw2);
       // The twist axis: a spar swept back toward the tip, folded the same way.
-      swing(o0, WING.spar * span * reach * reach, wrist, foldW * hW, sp1);
-      swing(sp1.u, sp1.v, elbow, foldE * hE, sp2);
+      swing(o0, WING.spar * span * reach * reach, wrist, rowWing[r + 3], rowWing[r + 4], sp1);
+      swing(sp1.u, sp1.v, elbow, rowWing[r + 5], rowWing[r + 6], sp2);
       // Twist about that spar, more toward the tip.
-      const ph = twist * (0.15 + 0.85 * reach);
+      const cph = rowWing[r + 7];
+      const sph = rowWing[r + 8];
       const chord = sw2.v - sp2.v;
-      const bp = sp2.v + chord * Math.cos(ph) - z * Math.sin(ph);
-      const zp = z * Math.cos(ph) + chord * Math.sin(ph);
+      const bp = sp2.v + chord * cph - z * sph;
+      const zp = z * cph + chord * sph;
       // Flap: the beat travels out along the wing, the tip trailing and swinging a touch further.
-      const q = warpPhase(phi - WING.tipLag * reach * reach);
-      let th = rest0 + a * ((WING.flap + WING.tipFlap * reach * reach * reach) * Math.cos(q) + WING.flap2 * Math.cos(2 * q));
-      th += soar * (1 + 0.4 * reach);
-      th = softClamp(th, -TILT_MAX - side * roll, TILT_MAX - side * roll);
-      const o1 = sw2.u * Math.cos(th) - zp * Math.sin(th);
-      const z1 = sw2.u * Math.sin(th) + zp * Math.cos(th);
+      const cth = rowWing[r + 9];
+      const sth = rowWing[r + 10];
+      const o1 = sw2.u * cth - zp * sth;
+      const z1 = sw2.u * sth + zp * cth;
       // Sweep back around the hinge point, in the wing's plane as seen from above. The sweep
       // fades out toward the body, and nothing may swing in past the hinge (smoothly guarded), so
       // the wing's back edge stays joined to the hips while the outer wing folds back for a dive.
@@ -845,7 +892,7 @@ function pose(sh: Shark, t: number, k0: number, kOut: number, zLift: number, dim
   const ca = Math.cos(tAng);
   const sa = Math.sin(tAng);
   relight(LIGHT[0] * ca - LIGHT[1] * sa, LIGHT[0] * sa + LIGHT[1] * ca, LIGHT[2]);
-  if (dim !== 1) for (let k = 0; k < shade.length; k++) shade[k] *= dim;
+  if (dim !== 1) for (const k of drawnPoints) shade[k] *= dim;
 }
 
 function rebuildArc() {
