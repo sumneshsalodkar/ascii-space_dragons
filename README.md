@@ -1,6 +1,6 @@
 # ascii-space_dragons
 
-ascii art final boss: two dragons flying through a solar system, every pixel a character.
+two dragons flying through a solar system, every pixel a character.
 
 ## what's in the sky
 
